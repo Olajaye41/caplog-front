@@ -1,0 +1,16 @@
+task printFlutterPluginLocation {
+    doLast {
+        try {
+            def clazz = Class.forName("dev.flutter.FlutterPlugin")
+            println "FlutterPlugin location: " + clazz.getProtectionDomain().getCodeSource().getLocation()
+        } catch (Exception e) {
+            println "Could not find dev.flutter.FlutterPlugin: " + e
+        }
+        try {
+            def clazz2 = Class.forName("com.flutter.gradle.FlutterPlugin")
+            println "com.flutter.gradle.FlutterPlugin location: " + clazz2.getProtectionDomain().getCodeSource().getLocation()
+        } catch (Exception e) {
+            println "Could not find com.flutter.gradle.FlutterPlugin: " + e
+        }
+    }
+}

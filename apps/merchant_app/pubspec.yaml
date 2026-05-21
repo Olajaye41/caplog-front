@@ -1,0 +1,68 @@
+name: merchant_app
+description: "Logistics Merchant Application"
+version: 1.0.0+1
+publish_to: 'none'
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  core:
+    path: ../../packages/core
+  provider: ^6.0.5
+  firebase_core: ^4.7.0
+  firebase_messaging: ^16.2.0
+  flutter_local_notifications: ^21.0.0
+  flutter_dotenv: ^6.0.1
+  cached_network_image: ^3.4.1
+  image_picker: ^1.1.2
+  http: ^1.2.2
+  google_fonts: ^8.1.0
+  permission_handler: ^11.3.1
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.1
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - .env
+    - Caplog-Logo-V1.png
+    - Caplog-Logomark.png
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "Caplog-Logomark.png"
+  web:
+    generate: true
+    image_path: "Caplog-Logomark.png"
+    background_color: "#FFFFFF"
+    theme_color: "#FFFFFF"
+  windows:
+    generate: true
+    image_path: "Caplog-Logomark.png"
+    icon_size: 256
+  macos:
+    generate: true
+    image_path: "Caplog-Logomark.png"
+  linux:
+    generate: true
+    image_path: "Caplog-Logomark.png"
+
+flutter_native_splash:
+  color: "#FFFFFF"
+  image: "Caplog-Logo-V1.png"
+  android: true
+  ios: true
+  web: true
+  android_12:
+    color: "#FFFFFF"
+    image: "Caplog-Logomark.png"

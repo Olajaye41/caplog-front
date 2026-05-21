@@ -1,0 +1,2458 @@
+import 'dart:async';
+import 'dart:developer' as developer;
+import 'dart:math';
+import 'package:core/api_client.dart';
+import 'package:core/api_exception.dart';
+import 'package:core/auth_store.dart';
+import 'package:core/config.dart';
+import 'package:core/map/route_layer.dart';
+import 'package:core/map/shared_map_view.dart';
+import 'package:core/services/directions_service.dart';
+import 'package:core/services/polling.dart';
+import 'package:core/theme.dart';
+import 'package:core/utils/safe_map.dart';
+import 'package:flutter/material.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:provider/provider.dart';
+
+import '../api_config.dart';
+import 'package:core/ui_primitives.dart';
+
+class RideSelectionScreen extends StatefulWidget {
+  const RideSelectionScreen({super.key});
+
+  @override
+  State<RideSelectionScreen> createState() => _RideSelectionScreenState();
+}
+
+class _RideSelectionScreenState extends State<RideSelectionScreen>
+    with SingleTickerProviderStateMixin {
+  RideSelectionData? _data;
+  RideOption? _selected;
+  Map<String, dynamic>? _ride;
+  bool _driverAccepted = false;
+  String? _rideStatus;
+  bool _requestingRide = false;
+  String? _requestingOptionId;
+  String? _requestError;
+  bool _navigatedToTracking = false;
+  bool _cancellingRide = false;
+
+  // Merchant order flow state
+  Map<String, dynamic>? _merchantOrderData;
+  String? _merchantOrderStatus;
+  int? _estimatedPrepMinutes;
+  DateTime? _confirmedAt;
+  Duration _prepRemaining = Duration.zero;
+  Timer? _prepCountdownTimer;
+  bool _rideRequestSent = false;
+  Poller<Map<String, dynamic>>? _merchantOrderPoller;
+
+  GoogleMapController? _map;
+  bool _drawingRoute = false;
+  Set<Marker> _routeMarkers = const <Marker>{};
+  Set<Polyline> _routePolylines = const <Polyline>{};
+  late AnimationController _animationController;
+  late Animation<double> _fadeAnimation;
+  late Animation<Offset> _slideAnimation;
+  Poller<Map<String, dynamic>>? _ridePoller;
+
+  static const List<double> _fallbackPickup = [3.4219, 6.4281];
+  static const List<double> _fallbackDropoff = [3.4723, 6.44];
+
+  String? _normalizedPaymentMethodId(String? id) {
+    if (id == null) return null;
+    final lower = id.toLowerCase();
+    if (lower.contains('cash_transfer')) return 'cash_transfer';
+    if (lower.contains('cash_atm')) return 'cash_atm';
+    if (lower == 'cash') return 'cash';
+    return id;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_data != null) return;
+    final args = ModalRoute.of(context)?.settings.arguments;
+    final parsed = RideSelectionData.fromRouteArgs(args);
+    _data = parsed;
+    _selected = parsed.options.isNotEmpty ? parsed.options.first : null;
+    _ride = parsed.ride;
+    _rideStatus = (_ride?['status'] ?? '').toString();
+    _driverAccepted = _isAcceptedStatus(_rideStatus);
+    if (_driverAccepted && _ride != null) {
+      _navigateToLiveTracking();
+    }
+    _startRideWatcher();
+  }
+
+  int? get _rideId {
+    final directId = _readInt(_ride?['id']);
+    if (directId != null) return directId;
+    final dataId = _data?.rideId;
+    return dataId;
+  }
+
+  void _startRideWatcher() {
+    final rideId = _rideId;
+    final token = context.read<AuthStore>().token;
+    if (rideId == null || token == null) return;
+    _ridePoller?.stop();
+    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final poller = Poller<Map<String, dynamic>>(
+      interval: const Duration(seconds: 4),
+      fn: () async {
+        final response = await api.get('/rides/$rideId');
+        return _mapFrom(response) ?? <String, dynamic>{};
+      },
+      onData: (payload) {
+        final rideData = _mapFrom(payload['ride']);
+        if (rideData != null) {
+          _handleRideUpdate(rideData);
+        }
+      },
+    );
+    _ridePoller = poller;
+    poller.start(runImmediately: true);
+  }
+
+  void _handleRideUpdate(Map<String, dynamic> ride) {
+    final status = ride['status']?.toString();
+    final accepted = _isAcceptedStatus(status);
+    setState(() {
+      _ride = ride;
+      _rideStatus = status;
+      _driverAccepted = accepted;
+    });
+    if (accepted) {
+      _navigateToLiveTracking();
+    }
+    if (_map != null) {
+      unawaited(_drawRoute());
+    }
+  }
+
+  bool _isAcceptedStatus(String? status) {
+    const acceptedStates = {
+      'accepted',
+      'enroute_pickup',
+      'arrived_pickup',
+      'driver_arrived',
+      'on_trip',
+      'enroute_dropoff',
+      'ride_in_progress',
+      'completed',
+    };
+    return status != null && acceptedStates.contains(status);
+  }
+
+  Future<void> _handleRideOptionTap(RideOption option) async {
+    if (_requestingRide) return;
+    // Block if a merchant order is already placed
+    if (_merchantOrderData != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content:
+              Text('Order already placed. Waiting for merchant to confirm.'),
+        ),
+      );
+      return;
+    }
+    if (_ride != null && !_driverAccepted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Rider matching in progress. Please hold on.'),
+        ),
+      );
+      return;
+    }
+    final data = _data;
+    if (data == null) return;
+    final auth = context.read<AuthStore>();
+    if (auth.token == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please log in to request a ride.')),
+      );
+      return;
+    }
+    setState(() {
+      _selected = option;
+      _requestingRide = true;
+      _requestingOptionId = option.id;
+      _requestError = null;
+    });
+    final api = ApiClient(baseUrl: apiBase, authToken: auth.token);
+    RideOption? fallbackOption;
+    final payload = {
+      'pickup_address': data.pickupAddress,
+      'dropoff_address': data.dropoffAddress,
+      'pickup_lat': data.pickup?[1],
+      'pickup_lng': data.pickup?[0],
+      'dropoff_lat': data.dropoff?[1],
+      'dropoff_lng': data.dropoff?[0],
+      'distance_km': data.distanceKm,
+      'package_description': data.packageDescription,
+      'package_weight_kg': data.packageWeightKg,
+      'recipient_name': data.recipientName,
+      'recipient_phone': data.recipientPhone,
+      'delivery_instructions': data.deliveryInstructions,
+      'round_trip': data.roundTrip,
+      'ride_option':
+          option.metadata['id'] ?? option.metadata['code'] ?? option.id,
+      'delivery_type': option.metadata['delivery_type'] ?? 'instant',
+      if (data.paymentMethodId != null)
+        'payment_method_id': _normalizedPaymentMethodId(data.paymentMethodId),
+    };
+
+    try {
+      final String endpoint;
+      final Map<String, dynamic> requestPayload;
+
+      if (data.merchantOrder != null) {
+        endpoint = '/merchant-orders';
+        // delivery_fee is tracked separately so merchant only sees the order subtotal
+        requestPayload = {
+          ...data.merchantOrder!,
+          'delivery_address': data.dropoffAddress,
+          'delivery_lat': data.dropoff?[1],
+          'delivery_lng': data.dropoff?[0],
+          'payment_method_id': payload['payment_method_id'],
+          'delivery_fee': option.price,
+          'selected_ride_option':
+              option.metadata['id'] ?? option.metadata['code'] ?? option.id,
+        };
+      } else {
+        endpoint = '/rides/request';
+        requestPayload = payload;
+      }
+
+      final res = await api.post(endpoint, requestPayload);
+      if (!mounted) return;
+
+      if (data.merchantOrder != null) {
+        // Stay on this screen and poll for merchant status
+        final orderData = _mapFrom(res['order']);
+        if (orderData != null) {
+          final orderId = _readInt(orderData['id']);
+          setState(() {
+            _merchantOrderData = orderData;
+            _merchantOrderStatus = orderData['status']?.toString() ?? 'pending';
+          });
+          if (orderId != null) {
+            _startMerchantOrderWatcher(orderId);
+          }
+        }
+        return;
+      }
+
+      Map<String, dynamic>? ride;
+      if (res is Map && res['ride'] is Map) {
+        ride = safeMap(res['ride']);
+      }
+      if (ride != null) {
+        final status = ride['status']?.toString();
+        setState(() {
+          _ride = ride;
+          _rideStatus = status;
+          _driverAccepted = _isAcceptedStatus(_rideStatus);
+        });
+        _startRideWatcher();
+        if (_driverAccepted) {
+          _navigateToLiveTracking();
+        }
+      } else {
+        setState(() {
+          _requestError = 'Unable to create ride. Please try again.';
+        });
+      }
+    } catch (err) {
+      if (!mounted) return;
+      fallbackOption = await _handleRideRequestError(err, option);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _requestingRide = false;
+          _requestingOptionId = null;
+        });
+      }
+    }
+    if (mounted && fallbackOption != null) {
+      Future<void>.delayed(Duration.zero, () {
+        _handleRideOptionTap(fallbackOption!);
+      });
+    }
+  }
+
+  Future<RideOption?> _handleRideRequestError(
+    Object err,
+    RideOption selectedOption,
+  ) async {
+    if (err is ApiException) {
+      final context = _mapFrom(err.context);
+      final status = context?['status']?.toString();
+      if (status == 'no_drivers') {
+        final deliveryType = context?['delivery_type']?.toString() ??
+            selectedOption.metadata['delivery_type']?.toString();
+        final alternatives = (context?['alternatives'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const <String>[];
+        if (deliveryType == 'instant' && alternatives.contains('shared')) {
+          RideOption? sharedOption;
+          for (final option in _data?.options ?? const <RideOption>[]) {
+            final type = option.metadata['delivery_type']?.toString();
+            if (type == 'shared' || option.id.contains('shared')) {
+              sharedOption = option;
+              break;
+            }
+          }
+          final chooseShared = await _showNoDriverDialog(
+            title: 'No riders available',
+            message:
+                'No riders are available for instant delivery right now. Switch to shared delivery?',
+            primaryLabel: 'Choose shared',
+            secondaryLabel: 'Cancel request',
+          );
+          if (!mounted) return null;
+          if (chooseShared && sharedOption != null) {
+            return sharedOption;
+          }
+          setState(() {
+            _requestError =
+                'No riders are available for instant delivery right now.';
+          });
+          return null;
+        }
+        await _showNoDriverDialog(
+          title: 'No riders available',
+          message: err.message,
+          primaryLabel: 'OK',
+        );
+        if (!mounted) return null;
+        setState(() {
+          _requestError = err.message;
+        });
+        return null;
+      }
+    }
+
+    if (!mounted) return null;
+    setState(() {
+      _requestError = 'Unable to request delivery: $err';
+    });
+    return null;
+  }
+
+  // ─── Merchant Order Flow ───────────────────────────────────────────────────
+
+  void _startMerchantOrderWatcher(int orderId) {
+    _merchantOrderPoller?.stop();
+    final token = context.read<AuthStore>().token;
+    if (token == null) return;
+    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    _merchantOrderPoller = Poller<Map<String, dynamic>>(
+      interval: const Duration(seconds: 5),
+      fn: () async {
+        final response = await api.get('/merchant-orders/$orderId');
+        return _mapFrom(response['order']) ?? <String, dynamic>{};
+      },
+      onData: _handleMerchantOrderUpdate,
+    );
+    _merchantOrderPoller!.start(runImmediately: true);
+  }
+
+  void _handleMerchantOrderUpdate(Map<String, dynamic> order) {
+    final status = order['status']?.toString() ?? 'pending';
+    final prepMinutes = _readInt(order['estimated_prep_minutes']);
+    final confirmedAtStr = order['confirmed_at']?.toString();
+    final confirmedAt =
+        confirmedAtStr != null ? DateTime.tryParse(confirmedAtStr) : null;
+    setState(() {
+      _merchantOrderData = order;
+      _merchantOrderStatus = status;
+      _estimatedPrepMinutes = prepMinutes;
+      _confirmedAt = confirmedAt;
+    });
+    // Start countdown once we know prep time
+    if (confirmedAt != null &&
+        prepMinutes != null &&
+        _prepCountdownTimer == null) {
+      _startPrepCountdown(confirmedAt, prepMinutes);
+    }
+  }
+
+  void _startPrepCountdown(DateTime confirmedAt, int prepMinutes) {
+    _prepCountdownTimer?.cancel();
+    _prepCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final readyAt = confirmedAt.toUtc().add(Duration(minutes: prepMinutes));
+      final rem = readyAt.difference(DateTime.now().toUtc());
+      final remaining = rem.isNegative ? Duration.zero : rem;
+      setState(() => _prepRemaining = remaining);
+      // Dispatch ride request 5 minutes before prep completes
+      if (remaining.inMinutes <= 5 && !_rideRequestSent && _ride == null) {
+        _sendRideRequest();
+      }
+      if (remaining.inSeconds <= 0) {
+        _prepCountdownTimer?.cancel();
+      }
+    });
+  }
+
+  Future<void> _sendRideRequest() async {
+    if (_rideRequestSent || _requestingRide) return;
+    setState(() => _rideRequestSent = true);
+    final data = _data;
+    final option = _selected;
+    final auth = context.read<AuthStore>();
+    if (data == null || option == null || auth.token == null) return;
+    final api = ApiClient(baseUrl: apiBase, authToken: auth.token);
+    final ridePayload = <String, dynamic>{
+      'pickup_address': data.pickupAddress,
+      'dropoff_address': data.dropoffAddress,
+      'pickup_lat': data.pickup?[1],
+      'pickup_lng': data.pickup?[0],
+      'dropoff_lat': data.dropoff?[1],
+      'dropoff_lng': data.dropoff?[0],
+      'distance_km': data.distanceKm,
+      'ride_option':
+          option.metadata['id'] ?? option.metadata['code'] ?? option.id,
+      'delivery_type': option.metadata['delivery_type'] ?? 'instant',
+      if (data.paymentMethodId != null)
+        'payment_method_id': _normalizedPaymentMethodId(data.paymentMethodId),
+      if (_merchantOrderData?['id'] != null)
+        'merchant_order_id': _merchantOrderData!['id'],
+    };
+    setState(() {
+      _requestingRide = true;
+      _requestingOptionId = option.id;
+      _requestError = null;
+    });
+    try {
+      final res = await api.post('/rides/request', ridePayload);
+      if (!mounted) return;
+      final ride = _mapFrom(res['ride']);
+      if (ride != null) {
+        final status = ride['status']?.toString();
+        setState(() {
+          _ride = ride;
+          _rideStatus = status;
+          _driverAccepted = _isAcceptedStatus(_rideStatus);
+        });
+        _merchantOrderPoller?.stop();
+        _startRideWatcher();
+        if (_driverAccepted) _navigateToLiveTracking();
+      }
+    } catch (err) {
+      developer.log('Merchant ride request failed', error: err);
+      if (mounted) {
+        setState(() {
+          _rideRequestSent = false; // allow retry on next tick
+          _requestError = 'Unable to find a rider. Retrying...';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _requestingRide = false;
+          _requestingOptionId = null;
+        });
+      }
+    }
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+
+  Future<bool> _showNoDriverDialog({
+    required String title,
+    required String message,
+    required String primaryLabel,
+    String? secondaryLabel,
+  }) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          if (secondaryLabel != null)
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(secondaryLabel),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(primaryLabel),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  Future<void> _cancelRideRequest() async {
+    if (_cancellingRide) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel request?'),
+        content: const Text(
+          'This will stop looking for a rider and close your current request.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Keep waiting'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFDC2626),
+            ),
+            child: const Text('Cancel request'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (confirm != true) return;
+
+    final rideId = _rideId;
+    if (rideId == null) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+
+    setState(() {
+      _cancellingRide = true;
+      _requestError = null;
+    });
+
+    try {
+      final token = context.read<AuthStore>().token;
+      if (token == null) {
+        throw Exception('Please log in to cancel this request.');
+      }
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      await api.post('/rides/$rideId/cancel', {
+        'ride_id': rideId,
+      });
+      _ridePoller?.stop();
+      if (!mounted) return;
+      setState(() {
+        _ride = null;
+        _rideStatus = null;
+        _driverAccepted = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Request cancelled.')),
+      );
+    } catch (err, stackTrace) {
+      developer.log(
+        'Failed to cancel ride request',
+        error: err,
+        stackTrace: stackTrace,
+      );
+      if (!mounted) return;
+      setState(() {
+        _requestError = 'Unable to cancel request: $err';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _cancellingRide = false);
+      }
+    }
+  }
+
+  List<double>? _coordinatesFromRide(
+    Map<String, dynamic>? ride,
+    String prefix,
+  ) {
+    if (ride == null) return null;
+    final lat = _readDouble(ride['${prefix}_lat']);
+    final lng = _readDouble(ride['${prefix}_lng']);
+    if (lat == null || lng == null) return null;
+    return [lng, lat];
+  }
+
+  List<double>? _pickupLonLat() {
+    return _coordinatesFromRide(_ride, 'pickup') ??
+        _data?.pickup ??
+        _fallbackPickup;
+  }
+
+  List<double>? _dropoffLonLat() {
+    return _coordinatesFromRide(_ride, 'dropoff') ??
+        _data?.dropoff ??
+        _fallbackDropoff;
+  }
+
+  Future<void> _drawRoute() async {
+    if (_map == null || _drawingRoute) return;
+    final pickup = _pickupLonLat();
+    final dropoff = _dropoffLonLat();
+    if (pickup == null || dropoff == null) return;
+    setState(() => _drawingRoute = true);
+    final svc = DirectionsService(CoreConfig.googleMapsApiKey);
+    try {
+      final route = await svc.getRoute(
+        fromLon: pickup[0],
+        fromLat: pickup[1],
+        toLon: dropoff[0],
+        toLat: dropoff[1],
+      );
+      final overlay = RouteLayer.buildRoute(route.coordinates);
+      if (mounted) {
+        setState(() {
+          _routeMarkers = overlay.markers;
+          _routePolylines = overlay.polylines;
+        });
+      }
+    } catch (_) {
+      // ignore map errors to keep flow running
+    } finally {
+      if (mounted) {
+        setState(() => _drawingRoute = false);
+      }
+    }
+  }
+
+  /// Derives map card labels based on whether this is a merchant-order flow.
+  _MapStatusInfo _buildMapStatusInfo(RideSelectionData data) {
+    final isMerchant = data.merchantOrder != null;
+
+    if (!isMerchant) {
+      final hasRide = _ride != null;
+      final waitingOnDriver = hasRide && !_driverAccepted;
+      return _MapStatusInfo(
+        status: !hasRide
+            ? 'Choose a ride'
+            : (_driverAccepted ? 'Rider en route.' : 'Rider matching'),
+        eta: !hasRide
+            ? (_selected?.arrivalLabel ??
+                '${data.distanceKm?.toStringAsFixed(1) ?? '--'} km')
+            : (waitingOnDriver ? 'ETA 3-5 min' : 'ETA 2 min'),
+        subtitle: !hasRide
+            ? 'Tap an option to start delivery.'
+            : (_driverAccepted
+                ? 'Rider en route. Tracking live.'
+                : 'Matching with nearby riders...'),
+        waiting: !hasRide || waitingOnDriver,
+      );
+    }
+
+    // ── Merchant order flow ─────────────────────────────────────────────────
+    if (_merchantOrderData == null) {
+      return _MapStatusInfo(
+        status: 'Select ride type',
+        eta: '${data.distanceKm?.toStringAsFixed(1) ?? '--'} km',
+        subtitle: 'Choose a delivery option to place your order.',
+        waiting: false,
+      );
+    }
+    if (_ride != null && _driverAccepted) {
+      return _MapStatusInfo(
+        status: 'Rider en route',
+        eta: 'ETA 2 min',
+        subtitle: 'Your rider is on the way to the merchant.',
+        waiting: false,
+      );
+    }
+    if (_ride != null || _rideRequestSent) {
+      return _MapStatusInfo(
+        status: 'Finding rider',
+        eta: 'ETA 3-5 min',
+        subtitle: 'Matching you with a nearby rider...',
+        waiting: true,
+      );
+    }
+    // Merchant is preparing — show countdown
+    final os = _merchantOrderStatus ?? 'pending';
+    if (os == 'confirmed' || os == 'preparing') {
+      final mins = _prepRemaining.inMinutes;
+      final secs = _prepRemaining.inSeconds % 60;
+      final isLast5 = _prepRemaining.inMinutes <= 5;
+      final countStr =
+          '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+      return _MapStatusInfo(
+        status: isLast5 ? 'Dispatching rider soon' : 'Merchant preparing',
+        eta: _prepRemaining == Duration.zero ? 'Ready' : countStr,
+        subtitle: isLast5
+            ? 'Looking for a rider now...'
+            : 'Order confirmed! Prep time remaining.',
+        waiting: true,
+      );
+    }
+    if (os == 'ready_for_pickup') {
+      return _MapStatusInfo(
+        status: 'Ready for pickup',
+        eta: 'Dispatching',
+        subtitle: 'Order ready! Dispatching a rider.',
+        waiting: true,
+      );
+    }
+    // Default: pending / just placed
+    return _MapStatusInfo(
+      status: 'Order sent',
+      eta: 'Waiting',
+      subtitle: 'Waiting for merchant to accept your order.',
+      waiting: true,
+    );
+  }
+
+  Widget _buildTrackingMap(RideSelectionData data) {
+    final pickup = _pickupLonLat() ?? _fallbackPickup;
+    final center = LatLng(pickup[1], pickup[0]);
+    final info = _buildMapStatusInfo(data);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(32),
+        child: SizedBox(
+          height: 260,
+          child: Stack(
+            children: [
+              SharedMapView(
+                center: center,
+                zoom: 13.4,
+                showUserPuck: false,
+                markers: _routeMarkers,
+                polylines: _routePolylines,
+                onMapReady: (map) {
+                  _map = map;
+                  _drawRoute();
+                },
+              ),
+              Positioned(
+                top: 18,
+                left: 18,
+                right: 18,
+                child: _MapStatusCard(
+                  status: info.status,
+                  eta: info.eta,
+                  subtitle: info.subtitle,
+                  waiting: info.waiting,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _animationController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    );
+    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _animationController,
+        curve: const Interval(0.0, 0.65, curve: Curves.easeOut),
+      ),
+    );
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.05),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(
+        parent: _animationController,
+        curve: const Interval(0.0, 0.8, curve: Curves.easeOutCubic),
+      ),
+    );
+    _animationController.forward();
+  }
+
+  @override
+  void dispose() {
+    _animationController.dispose();
+    _ridePoller?.stop();
+    _merchantOrderPoller?.stop();
+    _prepCountdownTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = _data;
+    if (data == null) {
+      return const ResponsiveScaffold(
+        fullBleed: true,
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final isMerchantFlow = data.merchantOrder != null;
+    final merchantOrderPlaced = _merchantOrderData != null;
+    final waitingOnDriver = _ride != null && !_driverAccepted;
+    // After order is placed and merchant hasn't dispatched yet, lock options
+    final rideOptionsLocked = isMerchantFlow && merchantOrderPlaced;
+
+    return ResponsiveScaffold(
+      fullBleed: true,
+      appBar: AppBar(
+        title: Text(
+            isMerchantFlow ? 'Order & Delivery' : 'Choose a delivery option'),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: FadeTransition(
+                opacity: _fadeAnimation,
+                child: SlideTransition(
+                  position: _slideAnimation,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildTrackingMap(data),
+
+                      // ── Merchant order status banner ─────────────────────────
+                      if (isMerchantFlow && merchantOrderPlaced) ...[
+                        _MerchantStatusBanner(
+                          orderStatus: _merchantOrderStatus ?? 'pending',
+                          prepRemaining: _prepRemaining,
+                          rideRequestSent: _rideRequestSent,
+                          rideAccepted: _driverAccepted,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      // ── Normal ride status banner ────────────────────────────
+                      if (_ride != null && !isMerchantFlow)
+                        _WaitingBanner(
+                          waiting: !_driverAccepted,
+                          message: _driverAccepted
+                              ? 'Rider en route. Tracking live.'
+                              : 'Request sent. Rider matching in progress.',
+                        ),
+                      if (waitingOnDriver && !isMerchantFlow) ...[
+                        const SizedBox(height: 8),
+                        _buildCancelRequestButton(),
+                      ],
+                      if (_ride != null && _rideRequestSent && !_driverAccepted)
+                        _WaitingBanner(
+                          waiting: true,
+                          message:
+                              'Request sent. Matching you with a nearby rider...',
+                        ),
+
+                      const SizedBox(height: 12),
+
+                      // Only show ride option selector before merchant order is placed
+                      if (!rideOptionsLocked) ...[
+                        Text(
+                          isMerchantFlow
+                              ? 'Select delivery type'
+                              : 'Select delivery speed',
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.2,
+                                  ),
+                        ),
+                        const SizedBox(height: 14),
+                        ...data.options.map(
+                          (option) => _RideOptionTile(
+                            option: option,
+                            selected: option.id == _selected?.id,
+                            loading: _requestingRide &&
+                                option.id == _requestingOptionId,
+                            disabled: waitingOnDriver ||
+                                !option.available ||
+                                (_requestingRide &&
+                                    option.id != _requestingOptionId),
+                            onTap: () => _handleRideOptionTap(option),
+                          ),
+                        ),
+                      ] else ...[
+                        // Show locked selection summary after order is placed
+                        _SelectedRideSummary(option: _selected),
+                      ],
+                      if (!isMerchantFlow) ...[
+                        const SizedBox(height: 16),
+                        _ScheduleCard(
+                          onTap: () {
+                            Navigator.pushNamed(
+                              context,
+                              '/schedule',
+                              arguments: {
+                                'pickupAddress': data.pickupAddress,
+                                'dropoffAddress': data.dropoffAddress,
+                                'distance_km': data.distanceKm,
+                                'response': data.rawResponse,
+                              },
+                            );
+                          },
+                        ),
+                      ],
+                      const SizedBox(height: 24),
+                      _RouteSummary(
+                        from: data.pickupAddress,
+                        to: data.dropoffAddress,
+                      ),
+                      const SizedBox(height: 16),
+                      _DeliverySummary(
+                        description: data.packageDescription,
+                        weightKg: data.packageWeightKg,
+                        recipientName: data.recipientName,
+                        recipientPhone: data.recipientPhone,
+                        instructions: data.deliveryInstructions,
+                        roundTrip: data.roundTrip,
+                      ),
+                      const SizedBox(height: 30),
+                      const Text(
+                        'Tap an option to start delivery. Your rider will be assigned immediately.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: AppTheme.muted,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCancelRequestButton() {
+    return OutlinedButton.icon(
+      onPressed: _cancellingRide ? null : _cancelRideRequest,
+      icon: _cancellingRide
+          ? const SizedBox(
+              height: 18,
+              width: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.close, color: Color(0xFFDC2626)),
+      label: Text(_cancellingRide ? 'Cancelling...' : 'Cancel request'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: const Color(0xFFDC2626),
+        side: const BorderSide(color: Color(0xFFDC2626)),
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+    );
+  }
+
+  void _navigateToLiveTracking() {
+    if (_navigatedToTracking) return;
+    final data = _data;
+    final ride = _ride;
+    if (data == null || ride == null || !mounted) return;
+    _navigatedToTracking = true;
+    final option = _selected;
+    final driver = _mapFrom(ride['driver']);
+    final driverLocation = _mapFrom(ride['driver_location']);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Navigator.pushReplacementNamed(
+        context,
+        '/live-tracking',
+        arguments: {
+          if (option != null)
+            'option': {
+              'title': option.title,
+              'etaMinutes': option.etaMinutes,
+            },
+          'distance_km': data.distanceKm,
+          'pickupAddress': data.pickupAddress,
+          'dropoffAddress': data.dropoffAddress,
+          'rideId': ride['id'],
+          if (data.paymentMethodId != null)
+            'payment_method_id': data.paymentMethodId,
+          'delivery_type':
+              ride['delivery_type'] ?? option?.metadata['delivery_type'],
+          if (ride['accepted_request_limit'] != null)
+            'accepted_request_limit': ride['accepted_request_limit'],
+          if (ride['accepted_requests_limit'] != null)
+            'accepted_requests_limit': ride['accepted_requests_limit'],
+          if (option?.metadata['accepted_request_limit'] != null)
+            'accepted_request_limit':
+                option?.metadata['accepted_request_limit'],
+          'ride': ride,
+          if (driver != null) 'driver': driver,
+          if (driverLocation != null) 'driver_location': driverLocation,
+        },
+      ).whenComplete(() {
+        _navigatedToTracking = false;
+      });
+    });
+  }
+}
+
+class _WaitingBanner extends StatelessWidget {
+  const _WaitingBanner({required this.waiting, required this.message});
+
+  final bool waiting;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 32,
+            height: 32,
+            child: waiting
+                ? const CircularProgressIndicator(strokeWidth: 3)
+                : const Icon(Icons.check_circle, color: AppTheme.primary),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                StatusPill(
+                  label: waiting ? 'Rider matching' : 'Rider en route.',
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  message,
+                  style: const TextStyle(color: AppTheme.muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Simple value object returned by _buildMapStatusInfo.
+class _MapStatusInfo {
+  const _MapStatusInfo({
+    required this.status,
+    required this.eta,
+    required this.subtitle,
+    required this.waiting,
+  });
+  final String status;
+  final String eta;
+  final String subtitle;
+  final bool waiting;
+}
+
+// ─── Merchant status banner shown inside ride-selection while waiting ──────
+
+class _MerchantStatusBanner extends StatelessWidget {
+  const _MerchantStatusBanner({
+    required this.orderStatus,
+    required this.prepRemaining,
+    required this.rideRequestSent,
+    required this.rideAccepted,
+  });
+
+  final String orderStatus;
+  final Duration prepRemaining;
+  final bool rideRequestSent;
+  final bool rideAccepted;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color bgColor;
+    final Color iconColor;
+    final IconData icon;
+    final String title;
+    final String subtitle;
+
+    if (rideAccepted) {
+      bgColor = const Color(0xFFE8F5E9);
+      iconColor = AppTheme.success;
+      icon = Icons.directions_bike_rounded;
+      title = 'Rider en route';
+      subtitle = 'Your rider is heading to the merchant.';
+    } else if (rideRequestSent) {
+      bgColor = const Color(0xFFE3F2FD);
+      iconColor = AppTheme.info;
+      icon = Icons.radar_rounded;
+      title = 'Finding rider';
+      subtitle = 'Matching you with a nearby rider...';
+    } else if (orderStatus == 'confirmed' || orderStatus == 'preparing') {
+      final mins = prepRemaining.inMinutes;
+      final secs = prepRemaining.inSeconds % 60;
+      final countStr =
+          '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+      final isLast5 = prepRemaining.inMinutes <= 5;
+      bgColor = isLast5 ? const Color(0xFFFFF3E0) : const Color(0xFFE8F5E9);
+      iconColor = isLast5 ? AppTheme.warning : AppTheme.success;
+      icon =
+          isLast5 ? Icons.delivery_dining_rounded : Icons.soup_kitchen_rounded;
+      title = isLast5 ? 'Dispatching rider soon' : 'Merchant is preparing';
+      subtitle = isLast5
+          ? 'Rider dispatch in $countStr'
+          : 'Prep time remaining: $countStr';
+    } else if (orderStatus == 'ready_for_pickup') {
+      bgColor = const Color(0xFFE3F2FD);
+      iconColor = AppTheme.info;
+      icon = Icons.inventory_2_outlined;
+      title = 'Ready for pickup';
+      subtitle = 'Order ready! Dispatching a rider now.';
+    } else {
+      // pending
+      bgColor = const Color(0xFFFFF8E1);
+      iconColor = Colors.orange;
+      icon = Icons.hourglass_top_rounded;
+      title = 'Order sent';
+      subtitle = 'Waiting for merchant to confirm your order.';
+    }
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 400),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: iconColor.withOpacity(0.3)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: iconColor.withOpacity(0.15),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: iconColor, size: 22),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: AppTheme.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.muted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!rideAccepted)
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: iconColor,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shows the locked ride-type selection after a merchant order is placed.
+class _SelectedRideSummary extends StatelessWidget {
+  const _SelectedRideSummary({this.option});
+  final RideOption? option;
+
+  @override
+  Widget build(BuildContext context) {
+    if (option == null) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.primarySoft,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppTheme.primary.withOpacity(0.4)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: AppTheme.primary.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(option!.style.icon, color: AppTheme.primary, size: 24),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  option!.title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                    color: AppTheme.text,
+                  ),
+                ),
+                Text(
+                  option!.description,
+                  style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            option!.priceLabel,
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 16,
+              color: AppTheme.primary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MapStatusCard extends StatelessWidget {
+  const _MapStatusCard({
+    required this.status,
+    required this.eta,
+    required this.subtitle,
+    this.waiting = false,
+  });
+
+  final String status;
+  final String eta;
+  final String subtitle;
+  final bool waiting;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white, width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.08),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: waiting ? const Color(0xFFF1F5F9) : AppTheme.primarySoft,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Icon(
+              waiting ? Icons.radar_rounded : Icons.local_shipping_rounded,
+              color: waiting ? AppTheme.muted : AppTheme.primary,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      status,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                        color: AppTheme.text,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      eta,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    color: AppTheme.muted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RouteSummary extends StatelessWidget {
+  const _RouteSummary({
+    required this.from,
+    required this.to,
+  });
+
+  final String from;
+  final String to;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      margin: const EdgeInsets.only(top: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _RoutePoint(
+            label: 'Pickup',
+            value: from,
+            icon: Icons.my_location_rounded,
+            color: AppTheme.primary,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 20, top: 4, bottom: 4),
+            child: Container(
+              width: 1.5,
+              height: 20,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          _RoutePoint(
+            label: 'Dropoff',
+            value: to,
+            icon: Icons.location_on_rounded,
+            color: const Color(0xFFEF4444),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeliverySummary extends StatelessWidget {
+  const _DeliverySummary({
+    this.description,
+    this.weightKg,
+    this.recipientName,
+    this.recipientPhone,
+    this.instructions,
+    this.roundTrip = false,
+  });
+
+  final String? description;
+  final double? weightKg;
+  final String? recipientName;
+  final String? recipientPhone;
+  final String? instructions;
+  final bool roundTrip;
+
+  bool get _hasContent {
+    return (description?.trim().isNotEmpty ?? false) ||
+        weightKg != null ||
+        (recipientName?.trim().isNotEmpty ?? false) ||
+        (recipientPhone?.trim().isNotEmpty ?? false) ||
+        (instructions?.trim().isNotEmpty ?? false) ||
+        roundTrip;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_hasContent) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      margin: const EdgeInsets.only(top: 16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.inventory_2_outlined,
+                  size: 18, color: AppTheme.muted),
+              const SizedBox(width: 8),
+              Text(
+                'Delivery Details',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.text,
+                    ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (description != null)
+            _DetailRow(label: 'Package', value: description!),
+          if (recipientName != null)
+            _DetailRow(label: 'Recipient', value: recipientName!),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({
+    required this.label,
+    required this.value,
+  });
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.muted,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RoutePoint extends StatelessWidget {
+  const _RoutePoint({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Icon(icon, size: 20, color: color),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                  color: AppTheme.text,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RideOptionTile extends StatelessWidget {
+  const _RideOptionTile({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+    this.loading = false,
+    this.disabled = false,
+  });
+
+  final RideOption option;
+  final bool selected;
+  final bool loading;
+  final bool disabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = option.style;
+    final isGreyedOut = !option.available;
+    return GestureDetector(
+      onTap: (disabled || isGreyedOut) ? null : onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOutQuart,
+        margin: const EdgeInsets.only(bottom: 16),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.white.withOpacity(0.4),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: selected ? AppTheme.primary : const Color(0xFFE2E8F0),
+            width: selected ? 2.5 : 1.5,
+          ),
+          boxShadow: [
+            if (selected)
+              BoxShadow(
+                color: AppTheme.primary.withOpacity(0.08),
+                blurRadius: 24,
+                offset: const Offset(0, 12),
+              ),
+          ],
+        ),
+        child: Opacity(
+          opacity: isGreyedOut ? 0.5 : 1.0,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? AppTheme.primarySoft
+                            : const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Icon(
+                        style.icon,
+                        color: selected ? AppTheme.primary : AppTheme.muted,
+                        size: 28,
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                option.title,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                  color: AppTheme.text,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              if (option.badge != null && !isGreyedOut) ...[
+                                const SizedBox(width: 8),
+                                _Badge(label: option.badge!),
+                              ],
+                              if (isGreyedOut) ...[
+                                const SizedBox(width: 8),
+                                const _Badge(
+                                  label: 'Unavailable',
+                                  background: Color(0xFFF1F5F9),
+                                  foreground: AppTheme.muted,
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            isGreyedOut
+                                ? 'No riders available for this option right now.'
+                                : option.description,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: AppTheme.muted,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          option.priceLabel,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 18,
+                            color: AppTheme.text,
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                        Text(
+                          isGreyedOut ? '--' : option.etaLabel,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                if (selected && !loading && !isGreyedOut) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    height: 1,
+                    color: const Color(0xFFF1F5F9),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.electric_bolt_rounded,
+                        size: 14,
+                        color: AppTheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'Priority matching enabled',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.primary,
+                        ),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primary,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'Confirm Delivery',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (loading) ...[
+                  const SizedBox(height: 16),
+                  const LinearProgressIndicator(
+                    minHeight: 2,
+                    backgroundColor: Color(0xFFF1F5F9),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoChip extends StatelessWidget {
+  const _InfoChip({
+    required this.icon,
+    required this.label,
+    this.iconColor,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color? iconColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha((0.72 * 255).round()),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: iconColor ?? AppTheme.muted),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.muted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge({
+    required this.label,
+    this.background,
+    this.foreground,
+  });
+
+  final String label;
+  final Color? background;
+  final Color? foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = background ?? const Color(0xFFE0F2FE);
+    final fg = foreground ?? AppTheme.primaryDark;
+    return Container(
+      margin: const EdgeInsets.only(left: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        softWrap: false,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: fg,
+        ),
+      ),
+    );
+  }
+}
+
+class _ScheduleCard extends StatelessWidget {
+  const _ScheduleCard({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          color: Colors.white,
+          border: Border.all(color: AppTheme.primarySoft, width: 1.4),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x100F172A),
+              blurRadius: 18,
+              offset: Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppTheme.primarySoft,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: const Icon(
+                Icons.schedule_rounded,
+                color: AppTheme.primary,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 16),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Schedule for later',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: AppTheme.text,
+                    ),
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Pick a date and time',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: AppTheme.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: AppTheme.muted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class RideSelectionData {
+  RideSelectionData({
+    required this.pickupAddress,
+    required this.dropoffAddress,
+    required this.options,
+    this.pickup,
+    this.dropoff,
+    this.distanceKm,
+    this.rawResponse,
+    this.ride,
+    this.rideId,
+    this.packageDescription,
+    this.packageWeightKg,
+    this.recipientName,
+    this.recipientPhone,
+    this.deliveryInstructions,
+    this.roundTrip = false,
+    this.paymentMethodId,
+    this.merchantOrder,
+  });
+
+  final String pickupAddress;
+  final String dropoffAddress;
+  final List<RideOption> options;
+  final List<double>? pickup;
+  final List<double>? dropoff;
+  final double? distanceKm;
+  final Map<String, dynamic>? rawResponse;
+  final Map<String, dynamic>? ride;
+  final int? rideId;
+  final String? packageDescription;
+  final double? packageWeightKg;
+  final String? recipientName;
+  final String? recipientPhone;
+  final String? deliveryInstructions;
+  final bool roundTrip;
+  final String? paymentMethodId;
+  final Map<String, dynamic>? merchantOrder;
+
+  static RideSelectionData fromRouteArgs(dynamic args) {
+    final root = _mapFrom(args) ?? <String, dynamic>{};
+    final response = _mapFrom(root['response']) ?? root;
+    final ride = _mapFrom(root['ride']) ?? _mapFrom(response['ride']);
+
+    final pickup = (_readString(root['pickupAddress']) ??
+            _readString(response['pickupAddress']) ??
+            _readString(ride?['pickup_address']) ??
+            '')
+        .trim();
+    final dropoff = (_readString(root['dropoffAddress']) ??
+            _readString(response['dropoffAddress']) ??
+            _readString(ride?['dropoff_address']) ??
+            '')
+        .trim();
+    final distance = _readDouble(root['distance_km']) ??
+        _readDouble(response['distance_km']) ??
+        _readDouble(ride?['distance_km']);
+    final packageDescription = _readString(root['package_description']) ??
+        _readString(response['package_description']) ??
+        _readString(ride?['package_description']);
+    final packageWeightKg = _readDouble(root['package_weight_kg']) ??
+        _readDouble(response['package_weight_kg']) ??
+        _readDouble(ride?['package_weight_kg']);
+    final recipientName = _readString(root['recipient_name']) ??
+        _readString(response['recipient_name']) ??
+        _readString(ride?['recipient_name']);
+    final recipientPhone = _readString(root['recipient_phone']) ??
+        _readString(response['recipient_phone']) ??
+        _readString(ride?['recipient_phone']);
+    final deliveryInstructions = _readString(root['delivery_instructions']) ??
+        _readString(response['delivery_instructions']) ??
+        _readString(ride?['delivery_instructions']);
+    final roundTrip = _readBool(root['round_trip']) ??
+        _readBool(response['round_trip']) ??
+        _readBool(ride?['round_trip']) ??
+        false;
+    final paymentMethodId = _readString(root['payment_method_id']) ??
+        _readString(root['payment_method']) ??
+        _readString(response['payment_method_id']) ??
+        _readString(response['payment_method']) ??
+        _readString(ride?['payment_method_id']) ??
+        _readString(ride?['payment_method']);
+
+    final pickupCoords = _readCoordinateList(root['pickup']) ??
+        _coordsFromRideMap(ride, 'pickup');
+    final dropoffCoords = _readCoordinateList(root['dropoff']) ??
+        _coordsFromRideMap(ride, 'dropoff');
+    final options = _extractOptions(response, ride, distance, pickupCoords);
+    final rideId =
+        _readInt(ride?['id'] ?? root['rideId'] ?? response['rideId']);
+
+    return RideSelectionData(
+      pickupAddress: pickup.isEmpty ? 'Pickup location' : pickup,
+      dropoffAddress: dropoff.isEmpty ? 'Destination' : dropoff,
+      options: options,
+      pickup: pickupCoords,
+      dropoff: dropoffCoords,
+      distanceKm: distance,
+      rawResponse: response,
+      ride: ride,
+      rideId: rideId,
+      packageDescription: packageDescription,
+      packageWeightKg: packageWeightKg,
+      recipientName: recipientName,
+      recipientPhone: recipientPhone,
+      deliveryInstructions: deliveryInstructions,
+      roundTrip: roundTrip,
+      paymentMethodId: paymentMethodId,
+      merchantOrder: _mapFrom(root['merchant_order']),
+    );
+  }
+}
+
+class RideOption {
+  RideOption({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.price,
+    required this.etaMinutes,
+    required this.minSeats,
+    required this.maxSeats,
+    required this.rating,
+    required this.style,
+    this.badge,
+    this.available = true,
+    this.arrivalMinutes,
+    this.metadata = const {},
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  final double price;
+  final int etaMinutes;
+  final int minSeats;
+  final int maxSeats;
+  final double rating;
+  final RideOptionStyle style;
+  final String? badge;
+  final bool available;
+  final int? arrivalMinutes;
+  final Map<String, dynamic> metadata;
+
+  String get priceLabel => _formatCurrency(price);
+  String get arrivalLabel => 'ETA ${arrivalMinutes ?? 3}-5 min';
+  String get etaLabel => 'Est. Trip $etaMinutes min';
+  String get seatsLabel =>
+      minSeats == maxSeats ? '$minSeats' : '$minSeats-$maxSeats';
+  String get ratingLabel => rating.toStringAsFixed(1);
+
+  static RideOption? fromDynamic(
+    dynamic value,
+    double? distance, {
+    int? arrivalMinutes,
+  }) {
+    final map = _mapFrom(value);
+    if (map == null) return null;
+
+    final rawId = _readString(map['id']) ??
+        _readString(map['type']) ??
+        _readString(map['slug']) ??
+        _readString(map['code']) ??
+        _readString(map['category']);
+    final title = _readString(map['name']) ??
+        _readString(map['title']) ??
+        (rawId != null ? _titleCase(rawId) : null);
+    if (title == null) return null;
+
+    final key = (rawId ?? title).toLowerCase();
+    final template = _templateForKey(key);
+    final fallbackDistance = distance ?? template?.defaultDistance ?? 5;
+    final style = RideOptionStyle.forKey(key);
+
+    final price = _readDouble(map['price']) ??
+        _readDouble(map['amount']) ??
+        _readDouble(map['fare']) ??
+        _readDouble(map['total']) ??
+        (template != null
+            ? template.estimatePrice(fallbackDistance)
+            : _estimatePrice(fallbackDistance));
+
+    final eta = _readInt(map['eta_minutes']) ??
+        _readInt(map['eta']) ??
+        _readInt(map['duration']) ??
+        (template != null
+            ? template.estimateEta(fallbackDistance)
+            : _estimateEta(fallbackDistance));
+
+    final minSeats = _readInt(map['min_seats']) ??
+        _readInt(map['minCapacity']) ??
+        _readInt(map['min_passengers']) ??
+        template?.minSeats ??
+        1;
+
+    final maxSeats = _readInt(map['max_seats']) ??
+        _readInt(map['capacity']) ??
+        _readInt(map['maxPassengers']) ??
+        template?.maxSeats ??
+        max(minSeats, 4);
+
+    final rating = _readDouble(map['rating']) ??
+        _readDouble(map['driver_rating']) ??
+        template?.rating ??
+        4.7;
+
+    final badge = _readString(map['badge']) ??
+        (map['is_most_affordable'] == true ? 'Most Affordable' : null) ??
+        style.defaultBadge ??
+        template?.badge;
+
+    final available = _readBool(map['available']) ??
+        _readBool(map['is_available']) ??
+        (_readInt(map['available_drivers']) ?? 1) > 0;
+
+    return RideOption(
+      id: key.replaceAll(' ', '_'),
+      title: title,
+      description: _readString(map['description']) ??
+          template?.description ??
+          'Comfortable everyday rides',
+      price: price,
+      etaMinutes: max(2, eta),
+      minSeats: minSeats,
+      maxSeats: max(maxSeats, minSeats),
+      rating: rating,
+      style: style,
+      badge: badge,
+      available: available,
+      arrivalMinutes: arrivalMinutes ??
+          _readInt(map['arrival_minutes']) ??
+          _readInt(map['pickup_eta']),
+      metadata: map,
+    );
+  }
+}
+
+class RideOptionStyle {
+  const RideOptionStyle._({
+    required this.gradient,
+    required this.borderColor,
+    required this.iconBackground,
+    required this.iconColor,
+    required this.shadowColor,
+    required this.icon,
+    this.badgeColor,
+    this.badgeTextColor,
+    this.defaultBadge,
+  });
+
+  final List<Color> gradient;
+  final Color borderColor;
+  final Color iconBackground;
+  final Color iconColor;
+  final Color shadowColor;
+  final IconData icon;
+  final Color? badgeColor;
+  final Color? badgeTextColor;
+  final String? defaultBadge;
+
+  static const RideOptionStyle _standard = RideOptionStyle._(
+    gradient: [AppTheme.primarySoft, AppTheme.primarySoft],
+    borderColor: AppTheme.primary,
+    iconBackground: AppTheme.infoLight,
+    iconColor: AppTheme.primary,
+    shadowColor: Color(0x1A048A33),
+    icon: Icons.directions_car_filled,
+  );
+
+  static const RideOptionStyle _economy = RideOptionStyle._(
+    gradient: [Color(0xFFF9FBFF), AppTheme.primarySoft],
+    borderColor: Color(0xFFD1D9E6),
+    iconBackground: Color(0xFFE8EDF6),
+    iconColor: Color(0xFF334155),
+    shadowColor: Color(0x121E293B),
+    icon: Icons.time_to_leave_rounded,
+  );
+
+  static const RideOptionStyle _premium = RideOptionStyle._(
+    gradient: [Color(0xFFFFF9E6), Color(0xFFFFF1C6)],
+    borderColor: Color(0xFFF7C948),
+    iconBackground: Color(0xFFFFF5D0),
+    iconColor: Color(0xFFB7791F),
+    shadowColor: Color(0x1AB7791F),
+    icon: Icons.emoji_events_rounded,
+  );
+
+  static const RideOptionStyle _shared = RideOptionStyle._(
+    gradient: [AppTheme.primarySoft, AppTheme.primarySoft],
+    borderColor: AppTheme.secondary,
+    iconBackground: AppTheme.primarySoft,
+    iconColor: AppTheme.primary,
+    shadowColor: Color(0x1020A0DF),
+    icon: Icons.groups_rounded,
+    badgeColor: AppTheme.secondarySoft,
+    badgeTextColor: AppTheme.primaryDark,
+    defaultBadge: 'Most Affordable',
+  );
+
+  static RideOptionStyle forKey(String key) {
+    final lower = key.toLowerCase();
+    if (lower.contains('shared')) return _shared;
+    if (lower.contains('instant')) return _standard;
+    if (lower.contains('premium') || lower.contains('lux')) return _premium;
+    if (lower.contains('econom') || lower.contains('value')) return _economy;
+    return _standard;
+  }
+}
+
+class _OptionTemplate {
+  const _OptionTemplate({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.baseFare,
+    required this.perKm,
+    required this.rating,
+    required this.minSeats,
+    required this.maxSeats,
+    required this.etaBase,
+    required this.etaPerKm,
+    required this.deliveryType,
+    this.badge,
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  final double baseFare;
+  final double perKm;
+  final double rating;
+  final int minSeats;
+  final int maxSeats;
+  final int etaBase;
+  final double etaPerKm;
+  final String deliveryType;
+  final String? badge;
+
+  double get defaultDistance => 5;
+
+  RideOption toOption(
+    double distance, {
+    int? arrivalMinutes,
+    bool? available,
+  }) {
+    final style = RideOptionStyle.forKey(id);
+    return RideOption(
+      id: id,
+      title: title,
+      description: description,
+      price: estimatePrice(distance),
+      etaMinutes: estimateEta(distance),
+      minSeats: minSeats,
+      maxSeats: maxSeats,
+      rating: rating,
+      style: style,
+      badge: badge ?? style.defaultBadge,
+      arrivalMinutes: arrivalMinutes,
+      available: available ?? true,
+      metadata: {'delivery_type': deliveryType},
+    );
+  }
+
+  double estimatePrice(double distance) => baseFare + perKm * distance;
+  int estimateEta(double distance) =>
+      max(2, (etaBase + etaPerKm * distance).round());
+}
+
+const List<_OptionTemplate> _optionTemplates = [
+  _OptionTemplate(
+    id: 'instant_delivery',
+    title: 'Instant Delivery',
+    description: 'Fastest delivery. Priority pickup.',
+    baseFare: 1600,
+    perKm: 100,
+    rating: 5,
+    minSeats: 1,
+    maxSeats: 1,
+    etaBase: 2,
+    etaPerKm: 0.3,
+    deliveryType: 'instant',
+    badge: 'Recommended',
+  ),
+  _OptionTemplate(
+    id: 'shared_delivery',
+    title: 'Shared Delivery',
+    description: 'Economy delivery. Shared with others.',
+    baseFare: 1000,
+    perKm: 80,
+    rating: 4.6,
+    minSeats: 1,
+    maxSeats: 1,
+    etaBase: 4,
+    etaPerKm: 0.6,
+    deliveryType: 'shared',
+    badge: 'Best Value',
+  ),
+];
+
+List<RideOption> _extractOptions(
+  Map<String, dynamic> response,
+  Map<String, dynamic>? ride,
+  double? distance,
+  List<double>? pickupCoords,
+) {
+  final candidates = <List<dynamic>>[];
+
+  int? arrivalMinutes;
+  if (pickupCoords != null) {
+    final riders = _mapFrom(response['data'])?['riders'] as List? ??
+        _mapFrom(response['data'])?['nearby_riders'] as List? ??
+        response['nearby_riders'] as List? ??
+        response['riders'] as List?;
+
+    if (riders != null && riders.isNotEmpty) {
+      double minDistance = double.infinity;
+      for (final rider in riders) {
+        final rMap = _mapFrom(rider);
+        final rLat = _readDouble(rMap?['lat']);
+        final rLng = _readDouble(rMap?['lng']);
+        if (rLat != null && rLng != null) {
+          final distSq =
+              pow(pickupCoords[1] - rLat, 2) + pow(pickupCoords[0] - rLng, 2);
+          if (distSq < minDistance) minDistance = distSq.toDouble();
+        }
+      }
+      if (minDistance != double.infinity) {
+        final distanceKm = sqrt(minDistance) * 111.0;
+        arrivalMinutes = max(2, (distanceKm * 2.5 + 1).round());
+      }
+    }
+  }
+
+  void collect(dynamic source) {
+    final map = _mapFrom(source);
+    if (map == null) return;
+    const keys = [
+      'options',
+      'ride_options',
+      'rideOptions',
+      'quotes',
+      'estimates',
+      'tiers',
+      'variants',
+      'data',
+    ];
+    for (final key in keys) {
+      final value = map[key];
+      if (value is List && value.isNotEmpty) {
+        candidates.add(value);
+      }
+    }
+  }
+
+  collect(response);
+  collect(ride);
+  collect(response['data']);
+  collect(response['payload']);
+
+  for (final list in candidates) {
+    final parsed = list
+        .map((item) => RideOption.fromDynamic(
+              item,
+              distance,
+              arrivalMinutes: arrivalMinutes,
+            ))
+        .whereType<RideOption>()
+        .toList();
+    if (parsed.isNotEmpty) {
+      return parsed;
+    }
+  }
+
+  final dist = distance ?? 5;
+  final ridersFound = arrivalMinutes != null;
+
+  return _optionTemplates.map((template) {
+    bool isAvailable = true;
+    if (template.id == 'instant_delivery') {
+      isAvailable = ridersFound;
+    }
+    return template.toOption(
+      dist,
+      arrivalMinutes: arrivalMinutes,
+      available: isAvailable,
+    );
+  }).toList();
+}
+
+_OptionTemplate? _templateForKey(String key) {
+  final lower = key.toLowerCase();
+  for (final template in _optionTemplates) {
+    if (lower.contains(template.id)) {
+      return template;
+    }
+  }
+  return null;
+}
+
+Map<String, dynamic>? _mapFrom(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) {
+    return raw.map((key, value) => MapEntry(key.toString(), value));
+  }
+  return null;
+}
+
+List<double>? _readCoordinateList(dynamic raw) {
+  if (raw is List && raw.length >= 2) {
+    final lon = _readDouble(raw[0]);
+    final lat = _readDouble(raw[1]);
+    if (lon != null && lat != null) {
+      return [lon, lat];
+    }
+  }
+  return null;
+}
+
+List<double>? _coordsFromRideMap(
+  Map<String, dynamic>? ride,
+  String prefix,
+) {
+  if (ride == null) return null;
+  final lat = _readDouble(ride['${prefix}_lat']);
+  final lng = _readDouble(ride['${prefix}_lng']);
+  if (lat == null || lng == null) return null;
+  return [lng, lat];
+}
+
+bool? _readBool(dynamic value) {
+  if (value is bool) return value;
+  if (value is String) {
+    final normalized = value.toLowerCase();
+    if (normalized == 'true' || normalized == '1') return true;
+    if (normalized == 'false' || normalized == '0') return false;
+  }
+  if (value is num) return value != 0;
+  return null;
+}
+
+String? _readString(dynamic value) {
+  if (value == null) return null;
+  if (value is String) return value;
+  if (value is num) return value.toString();
+  return null;
+}
+
+double? _readDouble(dynamic value) {
+  if (value == null) return null;
+  if (value is double) return value;
+  if (value is int) return value.toDouble();
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value);
+  return null;
+}
+
+int? _readInt(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is double) return value.round();
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
+double _estimatePrice(double distance) => 1600 + 100 * distance;
+
+int _estimateEta(double distance) => max(2, (3 + 0.4 * distance).round());
+
+String _titleCase(String value) {
+  final parts = value.replaceAll(RegExp(r'[_\-]+'), ' ').split(RegExp(r'\s+'));
+  return parts
+      .where((part) => part.isNotEmpty)
+      .map((part) => part[0].toUpperCase() + part.substring(1).toLowerCase())
+      .join(' ');
+}
+
+String _formatCurrency(double amount) {
+  final intValue = amount.round();
+  final isNegative = intValue < 0;
+  final digits = intValue.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    buffer.write(digits[i]);
+    final remaining = digits.length - i - 1;
+    if (remaining > 0 && remaining % 3 == 0) {
+      buffer.write(',');
+    }
+  }
+  const symbol = '\u20A6';
+  final prefix = isNegative ? '-$symbol' : symbol;
+  return '$prefix$buffer';
+}

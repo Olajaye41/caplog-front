@@ -1,0 +1,69 @@
+# Uncomment this line to define a global platform for your project
+platform :ios, '14.0'
+
+# CocoaPods analytics sends network stats synchronously affecting flutter build latency.
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+project 'Runner', {
+  'Debug' => :debug,
+  'Profile' => :release,
+  'Release' => :release,
+}
+
+def flutter_root
+  generated_xcode_build_settings_path = File.expand_path(File.join('Flutter', 'Generated.xcconfig'), __dir__)
+  unless File.exist?(generated_xcode_build_settings_path)
+    raise "#{generated_xcode_build_settings_path} must exist. If you're running pod install manually, make sure flutter pub get is executed first"
+  end
+
+  File.foreach(generated_xcode_build_settings_path) do |line|
+    matches = line.match(/FLUTTER_ROOT\=(.*)/)
+    return matches[1].strip if matches
+  end
+  raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}. Try deleting Generated.xcconfig, then run flutter pub get"
+end
+
+require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+# VMware Shared Folders does not support symlinks (symlink() syscall returns ENOTSUP).
+# Override File.symlink to use a real directory copy instead so pod install works.
+module SymlinkFix
+  def symlink(old_name, new_name)
+    # Resolve relative paths relative to the destination directory
+    source = File.expand_path(old_name.to_s, File.dirname(new_name.to_s))
+    
+    # Ensure parent directory exists
+    system('mkdir', '-p', File.dirname(new_name.to_s))
+    
+    # If the file already exists, we skip to avoid permission denied on rm
+    if File.exist?(new_name.to_s)
+      return 0
+    end
+    
+    if File.exist?(source)
+      # Use cp -R -X to avoid extended attribute errors on shared folders
+      system('cp', '-RX', source, new_name.to_s)
+    else
+      # Fallback
+      system('cp', '-RX', old_name.to_s, new_name.to_s)
+    end
+  end
+end
+File.singleton_class.prepend(SymlinkFix)
+
+
+
+flutter_ios_podfile_setup
+
+target 'Runner' do
+  use_frameworks!
+  use_modular_headers!
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+end
+
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_ios_build_settings(target)
+  end
+end

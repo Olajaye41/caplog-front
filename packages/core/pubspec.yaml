@@ -1,0 +1,54 @@
+name: core
+description: "Shared logic for Logistics apps"
+version: 0.0.1
+homepage:
+publish_to: "none"
+
+environment: { sdk: ">=3.4.0 <4.0.0" }
+dependencies:
+  flutter:
+    sdk: flutter
+  collection: ^1.18.0
+  http: ^1.2.1
+  provider: ^6.0.5
+  flutter_svg: ^2.0.9
+  flutter_dotenv: ^6.0.1
+  pusher_channels_flutter: ^2.2.1
+  geolocator: ^14.0.2
+  shared_preferences: ^2.2.3
+  google_maps_flutter: ^2.6.0
+  google_fonts: ^8.1.0
+  agora_rtc_engine: ^6.3.2
+  permission_handler: ^11.3.1
+  path_provider: ^2.1.2
+  firebase_core: ^4.7.0
+  firebase_messaging: ^16.2.0
+  google_sign_in: ^6.2.1
+  sign_in_with_apple: ^7.0.1
+  google_sign_in_web: ^0.12.0
+  
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  assets:
+    - assets/images/bg-v1-16x9q.png
+    - assets/images/Brand-pattern2-16x9.png
+
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts in packages, see
+  # https://flutter.dev/to/font-from-package
