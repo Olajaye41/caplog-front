@@ -382,10 +382,11 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
       icon: '@mipmap/ic_launcher',
       fullScreenIntent: isIncomingCall,
     ),
-    iOS: const DarwinNotificationDetails(
+    iOS: DarwinNotificationDetails(
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
+      sound: isIncomingCall ? 'incoming_call.wav' : null,
     ),
   );
 }
