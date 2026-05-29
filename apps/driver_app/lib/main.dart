@@ -25,12 +25,17 @@ import 'routes.dart';
 import 'services/location_broadcast_service.dart';
 import 'services/driver_badge_store.dart';
 import 'providers/incoming_offer_notifier.dart';
-import 'widgets/new_offer_popup.dart';
 
 final GlobalKey<NavigatorState> _driverNavigatorKey =
     GlobalKey<NavigatorState>();
 RemoteMessage? _initialRemoteMessage;
 String? _initialLocalNotificationPayload;
+
+const _defaultNotificationChannelId = 'default_channel';
+const _rideRequestNotificationChannelId = 'ride_request_channel';
+const _rideRequestNotificationSound = 'ride_request';
+const _incomingCallNotificationChannelId = 'incoming_call_channel';
+const _incomingCallNotificationSound = 'incoming_call';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,12 +72,14 @@ Future<void> main() async {
         ),
         ChangeNotifierProxyProvider<AuthStore, LocationBroadcastService>(
           create: (_) {
-            print('🎯 Provider create callback called for LocationBroadcastService');
+            print(
+                '🎯 Provider create callback called for LocationBroadcastService');
             return LocationBroadcastService();
           },
           lazy: false, // Force eager initialization
           update: (_, auth, service) {
-            print('🎯 Provider update callback called for LocationBroadcastService');
+            print(
+                '🎯 Provider update callback called for LocationBroadcastService');
             service ??= LocationBroadcastService();
             service.updateAuth(auth.token);
             return service;
@@ -133,7 +140,7 @@ Future<void> initLocalNotifications() async {
   );
 
   const channel = AndroidNotificationChannel(
-    'default_channel',
+    _defaultNotificationChannelId,
     'Driver Notifications',
     description: 'Ride offers, updates, and alerts',
     importance: Importance.max,
@@ -146,18 +153,50 @@ Future<void> initLocalNotifications() async {
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(channel);
+
+  const rideRequestChannel = AndroidNotificationChannel(
+    _rideRequestNotificationChannelId,
+    'Ride Requests',
+    description: 'New delivery request alerts',
+    importance: Importance.max,
+    playSound: true,
+    sound: RawResourceAndroidNotificationSound(_rideRequestNotificationSound),
+    enableVibration: true,
+    enableLights: true,
+    ledColor: Color(0xFF048A33),
+  );
+  await _localNotifications
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(rideRequestChannel);
+
+  const incomingCallChannel = AndroidNotificationChannel(
+    _incomingCallNotificationChannelId,
+    'Incoming Calls',
+    description: 'Voice call ringing alerts',
+    importance: Importance.max,
+    playSound: true,
+    sound: RawResourceAndroidNotificationSound(_incomingCallNotificationSound),
+    enableVibration: true,
+    enableLights: true,
+    ledColor: Color(0xFF048A33),
+  );
+  await _localNotifications
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(incomingCallChannel);
 }
 
 Future<void> _initMessaging() async {
   if (Firebase.apps.isEmpty) return;
-  
+
   if (kIsWeb) {
     final supported = await FirebaseMessaging.instance.isSupported();
     if (!supported) return;
   }
 
   final messaging = FirebaseMessaging.instance;
-  
+
   try {
     // Request permission from Firebase Messaging.
     // On some platforms (like Web), if permission is "blocked", this may throw [firebase_messaging/permission-blocked].
@@ -231,7 +270,7 @@ class _DriverRootState extends State<DriverRoot> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthStore>();
-    
+
     // Redirect to login ONLY if they were previously logged in and just logged out
     if (_wasLoggedIn == true && !auth.isLoggedIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -260,7 +299,6 @@ class _DriverRootState extends State<DriverRoot> {
       initialRoute: '/splash',
       builder: (context, child) {
         final incomingCall = context.watch<IncomingCallNotifier>().incomingCall;
-        final incomingOffer = context.watch<IncomingOfferNotifier>().incomingOffer;
         return Stack(
           children: [
             if (child != null) child,
@@ -274,43 +312,10 @@ class _DriverRootState extends State<DriverRoot> {
                       _declineDriverIncomingCall(context, incomingCall),
                 ),
               ),
-            if (incomingOffer != null)
-              Positioned.fill(
-                child: NewOfferPopup(
-                  offer: incomingOffer,
-                  onAccept: () => _acceptOffer(context, incomingOffer),
-                  onDecline: () => context.read<IncomingOfferNotifier>().dismiss(),
-                ),
-              ),
           ],
         );
       },
     );
-  }
-}
-
-Future<void> _acceptOffer(BuildContext context, Map<String, dynamic> offer) async {
-  final rideId = offer['ride_id']?.toString();
-  if (rideId == null) return;
-
-  final messenger = ScaffoldMessenger.of(context);
-  final token = context.read<AuthStore>().token;
-  if (token == null) return;
-
-  try {
-    final api = ApiClient(baseUrl: CoreConfig.apiBase, authToken: token);
-    final response = await api.post('/driver/accept', {'ride_id': rideId});
-    
-    if (!context.mounted) return;
-    context.read<IncomingOfferNotifier>().dismiss();
-    
-    final ride = response['ride'];
-    _driverNavigatorKey.currentState?.pushNamed('/nav', arguments: {
-      'ride': ride,
-      'passenger': ride?['passenger'],
-    });
-  } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text('Failed to accept: $e')));
   }
 }
 
@@ -329,8 +334,7 @@ Future<void> _acceptDriverIncomingCall(
         rideId: incomingCall.rideId,
         callId: incomingCall.callId,
         initialStatus: CallLifecycleStatus.ringing,
-        onCallEnded: (status) =>
-            _sendCallEnd(navContext, incomingCall, status),
+        onCallEnded: (status) => _sendCallEnd(navContext, incomingCall, status),
       ),
     ),
   );
@@ -346,8 +350,8 @@ void _declineDriverIncomingCall(
   );
 }
 
-Future<void> _sendCallEnd(BuildContext context,
-    IncomingCallData incomingCall, CallLifecycleStatus status) async {
+Future<void> _sendCallEnd(BuildContext context, IncomingCallData incomingCall,
+    CallLifecycleStatus status) async {
   final path = status == CallLifecycleStatus.connected
       ? '/communications/call/end'
       : '/communications/call/cancel';
@@ -411,13 +415,13 @@ Future<void> _requestDriverCallToken(
 
 void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final data = safeMap(message.data);
-  
+
   if (data['type'] == 'incoming_call') {
     final notifier =
         _driverNavigatorKey.currentContext?.read<IncomingCallNotifier>();
     notifier?.handlePush(data);
   }
-  
+
   if (data['type'] == 'call_canceled' ||
       data['type'] == 'call_ended' ||
       data['type'] == 'call_declined') {
@@ -427,12 +431,14 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
     return;
   }
 
-  if (data['type'] == 'ride_offer' || data['type'] == 'ride_cancelled' || data['type'] == 'ride_accepted') {
+  if (data['type'] == 'ride_offer' ||
+      data['type'] == 'ride_cancelled' ||
+      data['type'] == 'ride_accepted') {
     final notifier =
         _driverNavigatorKey.currentContext?.read<IncomingOfferNotifier>();
     notifier?.handlePush(data);
   }
-  
+
   if (!userInitiated) {
     final badgeStore =
         _driverNavigatorKey.currentContext?.read<DriverBadgeStore>();
@@ -446,32 +452,63 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
 Future<void> _showForegroundNotification(RemoteMessage message) async {
   if (kIsWeb) return;
   final notification = message.notification;
-  const details = NotificationDetails(
-    android: AndroidNotificationDetails(
-      'default_channel',
-      'Driver Notifications',
-      channelDescription: 'Ride offers, updates, and alerts',
-      importance: Importance.max,
-      priority: Priority.max,
-      playSound: true,
-      enableVibration: true,
-      enableLights: true,
-      ledColor: Color(0xFF048A33),
-      icon: '@mipmap/ic_launcher',
-      fullScreenIntent: true,   // heads-up banner even while app is open
-    ),
-    iOS: DarwinNotificationDetails(
-      presentAlert: true,
-      presentBadge: true,
-      presentSound: true,
-    ),
-  );
+  final details = _notificationDetailsFor(message);
   await _localNotifications.show(
     id: notification.hashCode,
     title: notification?.title ?? message.data['title'],
     body: notification?.body ?? message.data['body'],
     notificationDetails: details,
     payload: message.data.isNotEmpty ? jsonEncode(message.data) : null,
+  );
+}
+
+NotificationDetails _notificationDetailsFor(RemoteMessage message) {
+  final type = message.data['type']?.toString();
+  final isRideOffer = type == 'ride_offer';
+  final isIncomingCall = type == 'incoming_call';
+  final androidChannelId = isIncomingCall
+      ? _incomingCallNotificationChannelId
+      : isRideOffer
+          ? _rideRequestNotificationChannelId
+          : _defaultNotificationChannelId;
+  final androidChannelName = isIncomingCall
+      ? 'Incoming Calls'
+      : isRideOffer
+          ? 'Ride Requests'
+          : 'Driver Notifications';
+  final androidChannelDescription = isIncomingCall
+      ? 'Voice call ringing alerts'
+      : isRideOffer
+          ? 'New delivery request alerts'
+          : 'Ride offers, updates, and alerts';
+  return NotificationDetails(
+    android: AndroidNotificationDetails(
+      androidChannelId,
+      androidChannelName,
+      channelDescription: androidChannelDescription,
+      importance: Importance.max,
+      priority: Priority.max,
+      playSound: true,
+      sound: isIncomingCall
+          ? const RawResourceAndroidNotificationSound(
+              _incomingCallNotificationSound,
+            )
+          : isRideOffer
+              ? const RawResourceAndroidNotificationSound(
+                  _rideRequestNotificationSound,
+                )
+              : null,
+      enableVibration: true,
+      enableLights: true,
+      ledColor: const Color(0xFF048A33),
+      icon: '@mipmap/ic_launcher',
+      fullScreenIntent: isIncomingCall,
+    ),
+    iOS: const DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    ),
   );
 }
 
@@ -510,6 +547,10 @@ enum _NotificationTarget { chat, ride, wallet, notifications }
 void _routeNotification(Map<String, dynamic> data) {
   final navigator = _driverNavigatorKey.currentState;
   if (navigator == null) return;
+  if (data['type']?.toString() == 'ride_offer') {
+    navigator.pushNamed('/dashboard', arguments: data);
+    return;
+  }
   final target = _inferTarget(data);
   if (target == _NotificationTarget.chat) {
     final rideId = _readRideId(data);
@@ -569,10 +610,7 @@ _NotificationTarget _inferTarget(Map<String, dynamic> data) {
     data['category'],
     data['topic'],
     data['type'],
-  ]
-      .whereType<Object>()
-      .map((e) => e.toString().toLowerCase())
-      .toList();
+  ].whereType<Object>().map((e) => e.toString().toLowerCase()).toList();
   for (final entry in candidates) {
     if (entry.contains('message') || entry.contains('chat')) {
       return _NotificationTarget.chat;

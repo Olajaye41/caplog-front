@@ -14,9 +14,13 @@ import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+
+const _adminOrderPhoneDisplay = '0704 255 4059';
+const _adminOrderPhoneDial = '07042554059';
 
 class RideSelectionScreen extends StatefulWidget {
   const RideSelectionScreen({super.key});
@@ -118,6 +122,25 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
 
   void _handleRideUpdate(Map<String, dynamic> ride) {
     final status = ride['status']?.toString();
+    if (status == 'no_drivers') {
+      _ridePoller?.stop();
+      final deliveryType = ride['delivery_type']?.toString();
+      final message = deliveryType == 'instant'
+          ? 'No riders are available for instant delivery right now.'
+          : 'No riders are available right now.';
+      setState(() {
+        _ride = null;
+        _rideStatus = null;
+        _driverAccepted = false;
+        _requestError = message;
+      });
+      unawaited(_showNoDriverDialog(
+        title: 'No riders available',
+        message: message,
+        primaryLabel: 'OK',
+      ));
+      return;
+    }
     final accepted = _isAcceptedStatus(status);
     setState(() {
       _ride = ride;
@@ -473,8 +496,29 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
-        content: Text(message),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(message),
+            const SizedBox(height: 12),
+            Text(
+              'Call admin at $_adminOrderPhoneDisplay to place order.',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
         actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await _dialAdminToPlaceOrder();
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop(false);
+              }
+            },
+            icon: const Icon(Icons.phone_in_talk_outlined),
+            label: const Text('Call admin'),
+          ),
           if (secondaryLabel != null)
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -488,6 +532,19 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       ),
     );
     return result ?? false;
+  }
+
+  Future<void> _dialAdminToPlaceOrder() async {
+    final uri = Uri(scheme: 'tel', path: _adminOrderPhoneDial);
+    final launched = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to open phone dialer.')),
+      );
+    }
   }
 
   Future<void> _cancelRideRequest() async {
@@ -868,6 +925,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
                                 (_requestingRide &&
                                     option.id != _requestingOptionId),
                             onTap: () => _handleRideOptionTap(option),
+                            onAdminCallTap: _dialAdminToPlaceOrder,
                           ),
                         ),
                       ] else ...[
@@ -1525,6 +1583,7 @@ class _RideOptionTile extends StatelessWidget {
     required this.option,
     required this.selected,
     required this.onTap,
+    this.onAdminCallTap,
     this.loading = false,
     this.disabled = false,
   });
@@ -1534,6 +1593,7 @@ class _RideOptionTile extends StatelessWidget {
   final bool loading;
   final bool disabled;
   final VoidCallback onTap;
+  final VoidCallback? onAdminCallTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1617,7 +1677,7 @@ class _RideOptionTile extends StatelessWidget {
                           const SizedBox(height: 4),
                           Text(
                             isGreyedOut
-                                ? 'No riders available for this option right now.'
+                                ? 'No riders available for this option right now. Call admin to place order.'
                                 : option.description,
                             style: const TextStyle(
                               fontSize: 13,
@@ -1625,6 +1685,29 @@ class _RideOptionTile extends StatelessWidget {
                               fontWeight: FontWeight.w500,
                             ),
                           ),
+                          if (isGreyedOut && onAdminCallTap != null) ...[
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                onPressed: onAdminCallTap,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppTheme.primary,
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(0, 36),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(
+                                  Icons.phone_in_talk_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text(
+                                  'Call admin: $_adminOrderPhoneDisplay',
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

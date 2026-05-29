@@ -1,4 +1,5 @@
 import 'package:core/auth_repository.dart';
+import 'package:core/app_update/app_update_prompt.dart';
 import 'package:flutter/material.dart';
 import 'package:core/ui_primitives.dart';
 
@@ -30,8 +31,13 @@ class _DriverSplashScreenState extends State<DriverSplashScreen>
     Future<void>.delayed(const Duration(milliseconds: 1400), _goNext);
   }
 
-  void _goNext() {
+  Future<void> _goNext() async {
     if (!mounted) return;
+    final canContinue = await AppUpdatePrompt.maybeShow(
+      context,
+      appKey: 'driver',
+    );
+    if (!mounted || !canContinue) return;
     final next =
         AuthRepository.instance.token != null ? '/dashboard' : '/login';
     Navigator.of(context).pushReplacementNamed(next);

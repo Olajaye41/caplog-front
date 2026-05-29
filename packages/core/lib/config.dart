@@ -31,7 +31,7 @@ class CoreConfig {
   // Laravel
   static String get apiBase => _env(
         'API_URL',
-        fallback: 'https://apii.caplogdeliveries.com/api',
+        fallback: 'https://api.caplogdeliveries.com/api',
       );
 
   // Pusher (if you use realtime)

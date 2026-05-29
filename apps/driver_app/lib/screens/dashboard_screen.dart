@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import 'package:core/utils/fcm_utils.dart';
 
 import '../api_config.dart';
+import '../providers/incoming_offer_notifier.dart';
 import 'package:core/ui_primitives.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
@@ -38,6 +39,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   String? _onlineError;
   String _currency = 'NGN';
   int _totalTrips = 0;
+  IncomingOfferNotifier? _offerNotifier;
+  int _lastHandledOfferRevision = 0;
+
   @override
   void initState() {
     super.initState();
@@ -51,10 +55,30 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final notifier = context.read<IncomingOfferNotifier>();
+    if (_offerNotifier == notifier) return;
+    _offerNotifier?.removeListener(_handleIncomingOfferChanged);
+    _offerNotifier = notifier;
+    _lastHandledOfferRevision = notifier.revision;
+    notifier.addListener(_handleIncomingOfferChanged);
+  }
+
+  @override
   void dispose() {
+    _offerNotifier?.removeListener(_handleIncomingOfferChanged);
     _stopPings();
     _offerPoller?.stop();
     super.dispose();
+  }
+
+  void _handleIncomingOfferChanged() {
+    final revision = _offerNotifier?.revision ?? 0;
+    if (revision == _lastHandledOfferRevision) return;
+    _lastHandledOfferRevision = revision;
+    if (!mounted) return;
+    unawaited(_loadOffers());
   }
 
   Future<void> _reloadAll() async {
@@ -325,13 +349,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Future<void> _declineOffer(Map<String, dynamic> offer) async {
     final id = _readInt(offer['id']);
     if (id == null) return;
-    
+
     // Optimistically remove from UI
     setState(() {
       _offers = _offers.where((item) => _readInt(item['id']) != id).toList();
     });
 
-    final api = ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
+    final api =
+        ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
     try {
       await api.post('/driver/decline', {'ride_id': id});
       if (mounted) {
@@ -374,8 +399,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     if (position == null) return '/driver/offers';
     final lat = position.latitude.toStringAsFixed(6);
     final lng = position.longitude.toStringAsFixed(6);
-    const radiusKm = 5;
-    return '/driver/offers?lat=$lat&lng=$lng&radius_km=$radiusKm';
+    return '/driver/offers?lat=$lat&lng=$lng';
   }
 
   String _friendlyError(String raw) {
@@ -406,8 +430,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Future<void> _toggleOnline(bool value) async {
     if (!_canGoOnline) {
       setState(() {
-        _onlineError =
-            'You can only go online after your account is approved.';
+        _onlineError = 'You can only go online after your account is approved.';
       });
       return;
     }
@@ -454,7 +477,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         children: [
           PremiumHeader(
             title: 'Driver Dashboard',
-            subtitle: _online == true ? 'You are currently Online' : 'You are currently Offline',
+            subtitle: _online == true
+                ? 'You are currently Online'
+                : 'You are currently Offline',
             onBack: null,
             actions: [
               IconButton(
@@ -495,27 +520,23 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
                     children: [
                       SlideUpItem(
-                        index: 2, 
-                        child: _SectionHeader(
-                          title: "Today's Performance", 
-                          icon: Icons.analytics_rounded
-                        )
-                      ),
+                          index: 2,
+                          child: _SectionHeader(
+                              title: "Today's Performance",
+                              icon: Icons.analytics_rounded)),
                       const SizedBox(height: 12),
                       SlideUpItem(index: 3, child: _buildStatsSection()),
                       const SizedBox(height: 32),
-                      
+
                       // Offers section handles its own header and internal animations
                       _buildOffersSection(),
                       const SizedBox(height: 24),
-                      
+
                       SlideUpItem(
-                        index: 8, 
-                        child: _SectionHeader(
-                          title: "Weekly Summary", 
-                          icon: Icons.bar_chart_rounded
-                        )
-                      ),
+                          index: 8,
+                          child: _SectionHeader(
+                              title: "Weekly Summary",
+                              icon: Icons.bar_chart_rounded)),
                       const SizedBox(height: 12),
                       SlideUpItem(index: 9, child: _buildWeekSection()),
                       const SizedBox(height: 24),
@@ -539,7 +560,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             color: AppTheme.primary,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(Icons.local_shipping_rounded, color: Colors.white, size: 20),
+          child: const Icon(Icons.local_shipping_rounded,
+              color: Colors.white, size: 20),
         ),
         const SizedBox(width: 12),
         const Column(
@@ -628,9 +650,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     decoration: BoxDecoration(
                       color: AppTheme.primary.withOpacity(0.2),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppTheme.primary.withOpacity(0.3)),
+                      border:
+                          Border.all(color: AppTheme.primary.withOpacity(0.3)),
                     ),
-                    child: const Icon(Icons.account_balance_wallet_rounded, color: AppTheme.primary, size: 24),
+                    child: const Icon(Icons.account_balance_wallet_rounded,
+                        color: AppTheme.primary, size: 24),
                   ),
                   const SizedBox(width: 14),
                   const Expanded(
@@ -664,11 +688,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  const Icon(Icons.auto_graph_rounded, color: Color(0xFF4ADE80), size: 16),
+                  const Icon(Icons.auto_graph_rounded,
+                      color: Color(0xFF4ADE80), size: 16),
                   const SizedBox(width: 8),
                   Text(
-                    _stats.todayEarnings > 0 
-                        ? 'Your earnings are growing today!' 
+                    _stats.todayEarnings > 0
+                        ? 'Your earnings are growing today!'
                         : 'Go online to start earning',
                     style: TextStyle(
                       color: Colors.white.withOpacity(0.7),
@@ -745,9 +770,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         children: [
           Expanded(
             child: _SectionHeader(
-              title: 'New Delivery Requests', 
-              icon: Icons.move_to_inbox_rounded
-            ),
+                title: 'New Delivery Requests',
+                icon: Icons.move_to_inbox_rounded),
           ),
           IconButton(
             onPressed: _loadingOffers ? null : () => unawaited(_loadOffers()),
@@ -821,7 +845,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     final auth = context.read<AuthStore>();
     final driver = safeMap(auth.user?['driver']);
     final rating = _readDouble(driver['rating']) ?? 0;
-    
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth > 550;
@@ -984,7 +1008,8 @@ class _DashboardHeader extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 18),
+                  const Icon(Icons.star_rounded,
+                      color: Color(0xFFF59E0B), size: 18),
                   const SizedBox(width: 4),
                   Text(
                     rating.toStringAsFixed(1),
@@ -1003,14 +1028,16 @@ class _DashboardHeader extends StatelessWidget {
           children: [
             Container(
               decoration: BoxDecoration(
-                color: isOnline 
+                color: isOnline
                     ? AppTheme.primary.withOpacity(0.12)
                     : AppTheme.surfaceVariant,
                 borderRadius: BorderRadius.circular(16),
               ),
               padding: const EdgeInsets.all(12),
               child: Icon(
-                isOnline ? Icons.navigation_rounded : Icons.power_settings_new_rounded,
+                isOnline
+                    ? Icons.navigation_rounded
+                    : Icons.power_settings_new_rounded,
                 color: isOnline ? AppTheme.primary : AppTheme.muted,
               ),
             ),
@@ -1038,7 +1065,9 @@ class _DashboardHeader extends StatelessWidget {
                     )
                   else
                     Text(
-                      isOnline ? 'Ready for rides' : 'Go online to receive rides',
+                      isOnline
+                          ? 'Ready for rides'
+                          : 'Go online to receive rides',
                       style: const TextStyle(color: AppTheme.muted),
                     ),
                 ],
@@ -1047,7 +1076,8 @@ class _DashboardHeader extends StatelessWidget {
             Switch.adaptive(
               value: isOnline,
               activeColor: AppTheme.primary,
-              onChanged: (!canGoOnline || toggling) ? null : (val) => onToggle(val),
+              onChanged:
+                  (!canGoOnline || toggling) ? null : (val) => onToggle(val),
             ),
           ],
         );
@@ -1062,12 +1092,14 @@ class _DashboardHeader extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.error_outline, color: AppTheme.error, size: 16),
+                    const Icon(Icons.error_outline,
+                        color: AppTheme.error, size: 16),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         error!,
-                        style: const TextStyle(color: AppTheme.error, fontSize: 13),
+                        style: const TextStyle(
+                            color: AppTheme.error, fontSize: 13),
                       ),
                     ),
                   ],
@@ -1280,7 +1312,8 @@ class _RideOfferCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppTheme.surface,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppTheme.primary.withValues(alpha: 0.15), width: 1.5),
+        border: Border.all(
+            color: AppTheme.primary.withValues(alpha: 0.15), width: 1.5),
         boxShadow: [
           BoxShadow(
             color: AppTheme.primary.withValues(alpha: 0.08),
@@ -1297,11 +1330,15 @@ class _RideOfferCard extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             decoration: BoxDecoration(
               gradient: LinearGradient(
-                colors: [AppTheme.primary.withValues(alpha: 0.05), Colors.transparent],
+                colors: [
+                  AppTheme.primary.withValues(alpha: 0.05),
+                  Colors.transparent
+                ],
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
               ),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             child: Row(
               children: [
@@ -1311,7 +1348,8 @@ class _RideOfferCard extends StatelessWidget {
                     color: AppTheme.primary.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.flash_on_rounded, color: AppTheme.primary, size: 16),
+                  child: const Icon(Icons.flash_on_rounded,
+                      color: AppTheme.primary, size: 16),
                 ),
                 const SizedBox(width: 8),
                 const Text(
@@ -1335,7 +1373,8 @@ class _RideOfferCard extends StatelessWidget {
               children: [
                 if (roundTrip) ...[
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: AppTheme.primary.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
@@ -1358,7 +1397,6 @@ class _RideOfferCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 16),
                 ],
-                
                 if (hasPackageDetails) ...[
                   const Text(
                     'Package Details',
@@ -1378,19 +1416,20 @@ class _RideOfferCard extends StatelessWidget {
                     child: Column(
                       children: [
                         if (packageDescription.isNotEmpty)
-                          _OfferDetailRow(label: 'Item', value: packageDescription),
+                          _OfferDetailRow(
+                              label: 'Item', value: packageDescription),
                         if (weightLabel != null)
                           _OfferDetailRow(label: 'Weight', value: weightLabel),
                         if (recipientValue.isNotEmpty)
                           _OfferDetailRow(label: 'To', value: recipientValue),
                         if (deliveryInstructions.isNotEmpty)
-                          _OfferDetailRow(label: 'Notes', value: deliveryInstructions),
+                          _OfferDetailRow(
+                              label: 'Notes', value: deliveryInstructions),
                       ],
                     ),
                   ),
                   const SizedBox(height: 20),
                 ],
-
                 Row(
                   children: [
                     CircleAvatar(
@@ -1398,7 +1437,8 @@ class _RideOfferCard extends StatelessWidget {
                       backgroundColor: AppTheme.surfaceVariant,
                       child: Text(
                         _initials(passengerName),
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 13),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -1415,11 +1455,13 @@ class _RideOfferCard extends StatelessWidget {
                           ),
                           Row(
                             children: [
-                              const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 14),
+                              const Icon(Icons.star_rounded,
+                                  color: Color(0xFFF59E0B), size: 14),
                               const SizedBox(width: 4),
                               Text(
                                 passengerRating.toStringAsFixed(1),
-                                style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+                                style: const TextStyle(
+                                    color: AppTheme.muted, fontSize: 13),
                               ),
                             ],
                           ),
@@ -1449,7 +1491,8 @@ class _RideOfferCard extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
                       decoration: BoxDecoration(
                         color: AppTheme.tertiary,
                         borderRadius: BorderRadius.circular(16),
@@ -1516,7 +1559,8 @@ class _RideOfferCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(16),
                           ),
                         ),
-                        child: const Text('Decline', style: TextStyle(fontWeight: FontWeight.w700)),
+                        child: const Text('Decline',
+                            style: TextStyle(fontWeight: FontWeight.w700)),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -1537,11 +1581,13 @@ class _RideOfferCard extends StatelessWidget {
                             ? const SizedBox(
                                 height: 20,
                                 width: 20,
-                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2.5, color: Colors.white),
                               )
                             : const Text(
                                 'Accept Request',
-                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w800, fontSize: 16),
                               ),
                       ),
                     ),

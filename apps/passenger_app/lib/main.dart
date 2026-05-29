@@ -27,6 +27,10 @@ import 'services/passenger_badge_store.dart';
 final GlobalKey<NavigatorState> _passengerNavigatorKey =
     GlobalKey<NavigatorState>();
 
+const _defaultNotificationChannelId = 'default_channel';
+const _incomingCallNotificationChannelId = 'incoming_call_channel';
+const _incomingCallNotificationSound = 'incoming_call';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await dotenv.load(fileName: '.env', isOptional: true);
@@ -116,10 +120,10 @@ Future<void> initLocalNotifications() async {
   );
 
   const channel = AndroidNotificationChannel(
-    'default_channel',
+    _defaultNotificationChannelId,
     'General Notifications',
     description: 'Ride, order, and general notifications',
-    importance: Importance.max,          // MAX = heads-up + sound
+    importance: Importance.max, // MAX = heads-up + sound
     playSound: true,
     enableVibration: true,
     enableLights: true,
@@ -129,18 +133,34 @@ Future<void> initLocalNotifications() async {
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(channel);
+
+  const incomingCallChannel = AndroidNotificationChannel(
+    _incomingCallNotificationChannelId,
+    'Incoming Calls',
+    description: 'Voice call ringing alerts',
+    importance: Importance.max,
+    playSound: true,
+    sound: RawResourceAndroidNotificationSound(_incomingCallNotificationSound),
+    enableVibration: true,
+    enableLights: true,
+    ledColor: Color(0xFF048A33),
+  );
+  await _localNotifications
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(incomingCallChannel);
 }
 
 Future<void> _initMessaging() async {
   if (Firebase.apps.isEmpty) return;
-  
+
   if (kIsWeb) {
     final supported = await FirebaseMessaging.instance.isSupported();
     if (!supported) return;
   }
 
   final messaging = FirebaseMessaging.instance;
-  
+
   try {
     // Request permission from Firebase Messaging.
     // On some platforms (like Web), if permission is "blocked", this may throw [firebase_messaging/permission-blocked].
@@ -203,7 +223,7 @@ class _PassengerRootState extends State<PassengerRoot> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthStore>();
-    
+
     // Redirect to login ONLY if they were previously logged in and just logged out
     if (_wasLoggedIn == true && !auth.isLoggedIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -225,8 +245,7 @@ class _PassengerRootState extends State<PassengerRoot> {
       navigatorKey: _passengerNavigatorKey,
       initialRoute: '/splash',
       builder: (context, child) {
-        final incomingCall =
-            context.watch<IncomingCallNotifier>().incomingCall;
+        final incomingCall = context.watch<IncomingCallNotifier>().incomingCall;
         return Stack(
           children: [
             if (child != null) child,
@@ -235,8 +254,7 @@ class _PassengerRootState extends State<PassengerRoot> {
                 child: IncomingCallPopup(
                   call: incomingCall,
                   onAccept: () => _acceptIncomingCall(context, incomingCall),
-                  onDecline: () =>
-                      _declineIncomingCall(context, incomingCall),
+                  onDecline: () => _declineIncomingCall(context, incomingCall),
                 ),
               ),
           ],
@@ -245,7 +263,6 @@ class _PassengerRootState extends State<PassengerRoot> {
     );
   }
 }
-
 
 Future<void> _acceptIncomingCall(
     BuildContext context, IncomingCallData incomingCall) async {
@@ -262,15 +279,13 @@ Future<void> _acceptIncomingCall(
         rideId: incomingCall.rideId,
         callId: incomingCall.callId,
         initialStatus: CallLifecycleStatus.ringing,
-        onCallEnded: (status) =>
-            _sendCallEnd(navContext, incomingCall, status),
+        onCallEnded: (status) => _sendCallEnd(navContext, incomingCall, status),
       ),
     ),
   );
 }
 
-void _declineIncomingCall(
-    BuildContext context, IncomingCallData incomingCall) {
+void _declineIncomingCall(BuildContext context, IncomingCallData incomingCall) {
   context.read<IncomingCallNotifier>().dismiss();
   unawaited(VoiceService.instance.hangUp());
   _postCallUpdate(context, incomingCall, '/communications/call/decline');
@@ -279,8 +294,8 @@ void _declineIncomingCall(
   );
 }
 
-Future<void> _sendCallEnd(BuildContext context,
-    IncomingCallData incomingCall, CallLifecycleStatus status) async {
+Future<void> _sendCallEnd(BuildContext context, IncomingCallData incomingCall,
+    CallLifecycleStatus status) async {
   final path = status == CallLifecycleStatus.connected
       ? '/communications/call/end'
       : '/communications/call/cancel';
@@ -306,8 +321,8 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final data = safeMap(message.data);
   final type = data['type']?.toString();
   if (type == 'incoming_call') {
-    final notifier =
-        _passengerNavigatorKey.currentContext?.read<IncomingCallNotifier>() as dynamic;
+    final notifier = _passengerNavigatorKey.currentContext
+        ?.read<IncomingCallNotifier>() as dynamic;
     notifier?.handlePush(data);
     return;
   }
@@ -332,31 +347,46 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
 Future<void> _showForegroundNotification(RemoteMessage message) async {
   if (kIsWeb) return;
   final notification = message.notification;
-  const details = NotificationDetails(
-    android: AndroidNotificationDetails(
-      'default_channel',
-      'General Notifications',
-      channelDescription: 'Ride, order, and general notifications',
-      importance: Importance.max,
-      priority: Priority.max,
-      playSound: true,
-      enableVibration: true,
-      enableLights: true,
-      ledColor: Color(0xFF048A33),
-      icon: '@mipmap/ic_launcher',
-    ),
-    iOS: DarwinNotificationDetails(
-      presentAlert: true,
-      presentBadge: true,
-      presentSound: true,
-    ),
-  );
+  final details = _notificationDetailsFor(message);
   await _localNotifications.show(
     id: notification.hashCode,
     title: notification?.title ?? message.data['title'],
     body: notification?.body ?? message.data['body'],
     notificationDetails: details,
     payload: message.data.isNotEmpty ? jsonEncode(message.data) : null,
+  );
+}
+
+NotificationDetails _notificationDetailsFor(RemoteMessage message) {
+  final isIncomingCall = message.data['type']?.toString() == 'incoming_call';
+  return NotificationDetails(
+    android: AndroidNotificationDetails(
+      isIncomingCall
+          ? _incomingCallNotificationChannelId
+          : _defaultNotificationChannelId,
+      isIncomingCall ? 'Incoming Calls' : 'General Notifications',
+      channelDescription: isIncomingCall
+          ? 'Voice call ringing alerts'
+          : 'Ride, order, and general notifications',
+      importance: Importance.max,
+      priority: Priority.max,
+      playSound: true,
+      sound: isIncomingCall
+          ? const RawResourceAndroidNotificationSound(
+              _incomingCallNotificationSound,
+            )
+          : null,
+      enableVibration: true,
+      enableLights: true,
+      ledColor: const Color(0xFF048A33),
+      icon: '@mipmap/ic_launcher',
+      fullScreenIntent: isIncomingCall,
+    ),
+    iOS: const DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    ),
   );
 }
 
@@ -449,8 +479,7 @@ void _routeNotification(Map<String, dynamic> data) {
             role: 'passenger',
             peerName: peerName,
             peerTitle: data['peer_title']?.toString() ?? 'Your Rider',
-            onSendMessage: (message) =>
-                _sendPassengerMessage(rideId, message),
+            onSendMessage: (message) => _sendPassengerMessage(rideId, message),
           ),
         ),
       );
@@ -496,10 +525,7 @@ _NotificationTarget _inferTarget(Map<String, dynamic> data) {
     data['category'],
     data['topic'],
     data['type'],
-  ]
-      .whereType<Object>()
-      .map((e) => e.toString().toLowerCase())
-      .toList();
+  ].whereType<Object>().map((e) => e.toString().toLowerCase()).toList();
   for (final entry in candidates) {
     if (entry.contains('message') || entry.contains('chat')) {
       return _NotificationTarget.chat;

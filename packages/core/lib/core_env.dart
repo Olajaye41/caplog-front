@@ -24,7 +24,7 @@ class CoreEnv {
 
   static String get apiBase => _env(
         'API_URL',
-        fallback: 'https://apii.caplogdeliveries.com/api',
+        fallback: 'https://api.caplogdeliveries.com/api',
       );
   static String get pusherKey => _env(
         'PUSHER_KEY',

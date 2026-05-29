@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:core/app_update/app_update_prompt.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/ui_primitives.dart';
 import 'package:provider/provider.dart';
@@ -60,6 +61,12 @@ class _MerchantSplashScreenState extends State<MerchantSplashScreen>
     }
 
     if (!mounted) return;
+
+    final canContinue = await AppUpdatePrompt.maybeShow(
+      context,
+      appKey: 'merchant',
+    );
+    if (!mounted || !canContinue) return;
 
     if (auth.isLoggedIn) {
       final user = auth.user;
