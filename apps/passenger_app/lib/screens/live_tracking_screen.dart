@@ -1114,8 +1114,16 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
   bool get _canCancelRide {
     final status = (_rideStatus ?? '').toLowerCase();
+    final startedAt = _readString(_ridePayload?['started_at']);
+    if (startedAt != null && startedAt.isNotEmpty) {
+      return false;
+    }
     return status.isEmpty ||
         ![
+          'accepted',
+          'enroute_pickup',
+          'arrived_pickup',
+          'driver_arrived',
           'completed',
           'cancelled',
           'canceled',
@@ -1123,6 +1131,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           'trip_started',
           'ride_in_progress',
           'enroute_dropoff',
+          'awaiting_confirmation',
         ].contains(status);
   }
 
@@ -2786,5 +2795,4 @@ String _replaceHostGlobal(Uri uri, String base) {
   final original = '${uri.scheme}://${uri.host}$suffix';
   return uri.toString().replaceFirst(original, base);
 }
-
 

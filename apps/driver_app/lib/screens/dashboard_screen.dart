@@ -829,6 +829,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               isProcessing: _acceptingId == _readInt(offer['id']),
               onAccept: () => _acceptOffer(offer),
               onDecline: () => _declineOffer(offer),
+              onExpired: () => unawaited(_loadOffers()),
             ),
           ),
         ));
@@ -1254,12 +1255,13 @@ class _DashboardStatCard extends StatelessWidget {
   }
 }
 
-class _RideOfferCard extends StatelessWidget {
+class _RideOfferCard extends StatefulWidget {
   final Map<String, dynamic> offer;
   final String currency;
   final bool isProcessing;
   final VoidCallback onAccept;
   final VoidCallback onDecline;
+  final VoidCallback onExpired;
 
   const _RideOfferCard({
     required this.offer,
@@ -1267,10 +1269,69 @@ class _RideOfferCard extends StatelessWidget {
     required this.isProcessing,
     required this.onAccept,
     required this.onDecline,
+    required this.onExpired,
   });
 
   @override
+  State<_RideOfferCard> createState() => _RideOfferCardState();
+}
+
+class _RideOfferCardState extends State<_RideOfferCard> {
+  Timer? _countdownTimer;
+  late int _remainingSeconds;
+  bool _expiredNotified = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _remainingSeconds = _readRemainingSeconds(widget.offer);
+    _startCountdown();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RideOfferCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_readInt(oldWidget.offer['id']) != _readInt(widget.offer['id']) ||
+        oldWidget.offer['offer_expires_at'] != widget.offer['offer_expires_at']) {
+      _expiredNotified = false;
+      _remainingSeconds = _readRemainingSeconds(widget.offer);
+      _startCountdown();
+    }
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final next = _readRemainingSeconds(widget.offer);
+      setState(() => _remainingSeconds = next);
+      if (next <= 0 && !_expiredNotified) {
+        _expiredNotified = true;
+        widget.onExpired();
+      }
+    });
+  }
+
+  static int _readRemainingSeconds(Map<String, dynamic> offer) {
+    final expiresAt = _parseDate(offer['offer_expires_at']);
+    if (expiresAt != null) {
+      return expiresAt.difference(DateTime.now()).inSeconds.clamp(0, 25);
+    }
+    return (_readInt(offer['offer_remaining_seconds']) ??
+            _readInt(offer['eta_seconds']) ??
+            25)
+        .clamp(0, 25);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final offer = widget.offer;
     final passenger = safeMap(offer['passenger']);
     final passengerName = (passenger['name'] ?? 'Passenger').toString();
     final passengerRating = _readDouble(passenger['rating']) ?? 4.8;
@@ -1281,7 +1342,7 @@ class _RideOfferCard extends StatelessWidget {
         _readDouble(offer['total']) ??
         0;
     final distance = _readDouble(offer['distance_km']);
-    final eta = _readInt(offer['eta_seconds']) ?? 15;
+    final offerWindowSeconds = _readInt(offer['offer_window_seconds']) ?? 25;
     final packageDescription =
         (offer['package_description'] ?? '').toString().trim();
     final packageWeightKg = _readDouble(offer['package_weight_kg']);
@@ -1362,7 +1423,10 @@ class _RideOfferCard extends StatelessWidget {
                   ),
                 ),
                 const Spacer(),
-                _EtaPill(seconds: eta),
+                _OfferCountdownPill(
+                  seconds: _remainingSeconds,
+                  totalSeconds: offerWindowSeconds,
+                ),
               ],
             ),
           ),
@@ -1511,7 +1575,7 @@ class _RideOfferCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            formatMoney(earnings, currency: currency),
+                            formatMoney(earnings, currency: widget.currency),
                             style: const TextStyle(
                               fontWeight: FontWeight.w800,
                               fontSize: 22,
@@ -1551,7 +1615,8 @@ class _RideOfferCard extends StatelessWidget {
                     Expanded(
                       flex: 2,
                       child: TextButton(
-                        onPressed: isProcessing ? null : onDecline,
+                        onPressed:
+                            widget.isProcessing ? null : widget.onDecline,
                         style: TextButton.styleFrom(
                           foregroundColor: AppTheme.error,
                           padding: const EdgeInsets.symmetric(vertical: 16),
@@ -1567,7 +1632,9 @@ class _RideOfferCard extends StatelessWidget {
                     Expanded(
                       flex: 3,
                       child: ElevatedButton(
-                        onPressed: isProcessing ? null : onAccept,
+                        onPressed: widget.isProcessing || _remainingSeconds <= 0
+                            ? null
+                            : widget.onAccept,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppTheme.primary,
                           foregroundColor: Colors.white,
@@ -1577,7 +1644,7 @@ class _RideOfferCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(16),
                           ),
                         ),
-                        child: isProcessing
+                        child: widget.isProcessing
                             ? const SizedBox(
                                 height: 20,
                                 width: 20,
@@ -1687,16 +1754,56 @@ class _RideStopTile extends StatelessWidget {
   }
 }
 
-class _EtaPill extends StatelessWidget {
+class _OfferCountdownPill extends StatelessWidget {
   final int seconds;
-  const _EtaPill({required this.seconds});
+  final int totalSeconds;
+  const _OfferCountdownPill({
+    required this.seconds,
+    required this.totalSeconds,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return StatusPill(
-      label: '${seconds}s',
-      background: AppTheme.accent,
-      foreground: AppTheme.text,
+    final urgent = seconds <= 8;
+    final progress = totalSeconds <= 0
+        ? 0.0
+        : (seconds / totalSeconds).clamp(0.0, 1.0);
+    final background = urgent ? AppTheme.error : AppTheme.accent;
+    final foreground = urgent ? Colors.white : AppTheme.text;
+
+    return Semantics(
+      label: 'Offer expires in $seconds seconds',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                value: progress,
+                strokeWidth: 2.4,
+                backgroundColor: foreground.withValues(alpha: 0.25),
+                valueColor: AlwaysStoppedAnimation<Color>(foreground),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '${seconds}s left',
+              style: TextStyle(
+                color: foreground,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
