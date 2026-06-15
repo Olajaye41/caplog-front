@@ -7,6 +7,8 @@ import 'app_update_service.dart';
 class AppUpdatePrompt {
   const AppUpdatePrompt._();
 
+  static const Duration _checkTimeout = Duration(seconds: 8);
+
   static Future<bool> maybeShow(
     BuildContext context, {
     required String appKey,
@@ -14,7 +16,9 @@ class AppUpdatePrompt {
   }) async {
     AppUpdateInfo? info;
     try {
-      info = await (service ?? AppUpdateService()).check(appKey: appKey);
+      info = await (service ?? AppUpdateService())
+          .check(appKey: appKey)
+          .timeout(_checkTimeout);
     } catch (error) {
       debugPrint('App update check failed: $error');
       return true;

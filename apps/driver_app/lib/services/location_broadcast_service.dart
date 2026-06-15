@@ -15,26 +15,27 @@ class LocationBroadcastService extends ChangeNotifier {
   bool _sendingPing = false;
   bool _isDisposed = false;
 
-  LocationBroadcastService() {
-    print('🚀 LocationBroadcastService: Created');
+  LocationBroadcastService();
+
+  void _log(String message) {
+    if (kDebugMode) {
+      debugPrint('LocationBroadcastService: $message');
+    }
   }
 
   /// Update authentication token and start/stop broadcasting accordingly
   void updateAuth(String? token) {
-    print('🔑 LocationBroadcastService.updateAuth called with token: ${token != null ? "***${token.substring(token.length - 4)}" : "null"}');
-    print('   Current _authToken: ${_authToken != null ? "***${_authToken!.substring(_authToken!.length - 4)}" : "null"}');
-
     if (_authToken == token) {
-      print('   Token unchanged, skipping');
+      _log('auth token unchanged; skipping location broadcast update');
       return;
     }
     _authToken = token;
 
     if (token != null && token.isNotEmpty) {
-      print('   ✅ Token valid, starting broadcasting...');
+      _log('auth token present; starting location broadcasting');
       unawaited(_startBroadcasting());
     } else {
-      print('   ❌ Token null/empty, stopping broadcasting');
+      _log('auth token missing; stopping location broadcasting');
       _stopBroadcasting();
     }
   }
@@ -43,7 +44,7 @@ class LocationBroadcastService extends ChangeNotifier {
     if (_positionSub != null) return;
     if (_authToken == null) return;
 
-    print('LocationBroadcastService: Starting location broadcasting');
+    _log('starting location broadcasting');
 
     try {
       // Request location permissions
@@ -56,8 +57,7 @@ class LocationBroadcastService extends ChangeNotifier {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        print(
-            'LocationBroadcastService: Location permission not granted, skipping');
+        _log('location permission not granted; skipping broadcast');
         return;
       }
 
@@ -65,34 +65,29 @@ class LocationBroadcastService extends ChangeNotifier {
       _positionSub = Geolocator.getPositionStream(
         locationSettings: locationSettings,
       ).listen((position) async {
-        print('📍 LocationBroadcastService: Position received (${position.latitude}, ${position.longitude})');
-
         if (_isDisposed) {
-          print('   ⚠️  Service disposed, ignoring');
+          _log('service disposed; ignoring position update');
           return;
         }
 
         final token = _authToken;
         if (token == null || token.isEmpty) {
-          print('   ⚠️  No auth token, skipping broadcast');
+          _log('auth token missing; skipping position update');
           return;
         }
 
         // Throttle to every 2 seconds
         final now = DateTime.now();
-        if (_lastPingAt != null &&
-            now.difference(_lastPingAt!).inSeconds < 2) {
-          print('   ⏳ Throttled (${now.difference(_lastPingAt!).inSeconds}s since last ping)');
+        if (_lastPingAt != null && now.difference(_lastPingAt!).inSeconds < 2) {
           return;
         }
 
         if (_sendingPing) {
-          print('   ⏳ Already sending, skipping');
+          _log('position update already in flight; skipping');
           return;
         }
 
         _sendingPing = true;
-        print('   🚀 Broadcasting to backend...');
 
         try {
           _lastPingAt = now;
@@ -104,23 +99,23 @@ class LocationBroadcastService extends ChangeNotifier {
             'lat': position.latitude,
             'lng': position.longitude,
           });
-          print('   ✅ Broadcast successful!');
+          _log('position update sent');
         } catch (err) {
-          print('   ❌ Broadcast failed: $err');
+          _log('position update failed: $err');
         } finally {
           _sendingPing = false;
         }
       });
 
-      print('LocationBroadcastService: Location broadcasting started');
+      _log('location broadcasting started');
     } catch (err) {
-      print('LocationBroadcastService: Failed to start broadcasting: $err');
+      _log('failed to start location broadcasting: $err');
     }
   }
 
   void _stopBroadcasting() {
     if (_positionSub != null) {
-      print('LocationBroadcastService: Stopping location broadcasting');
+      _log('stopping location broadcasting');
       _positionSub?.cancel();
       _positionSub = null;
       _lastPingAt = null;

@@ -109,7 +109,17 @@
       <img class="center" aria-hidden="true" src="splash/img/light-1x.png" alt="">
   </picture>
   <script src="https://js.pusher.com/8.0.1/pusher.min.js"></script>
-  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBKphvafROyiHO7vKqTMjAw-guwr_evMUo&amp;libraries=places"></script>
+  <script src="env.js"></script>
+  <script>
+    (function loadGoogleMaps() {
+      const key = window.GOOGLE_MAPS_API_KEY;
+      if (!key) return;
+      const script = document.createElement("script");
+      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&libraries=places`;
+      script.async = true;
+      document.head.appendChild(script);
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async=""></script>
 
 

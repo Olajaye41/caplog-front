@@ -8,6 +8,8 @@ Thumbs.db
 # Environment and local secrets
 .env
 .env.*
+web/env.js
+**/web/env.js
 *.pem
 *.key
 *.keystore

@@ -62,10 +62,15 @@ class _MerchantSplashScreenState extends State<MerchantSplashScreen>
 
     if (!mounted) return;
 
-    final canContinue = await AppUpdatePrompt.maybeShow(
-      context,
-      appKey: 'merchant',
-    );
+    var canContinue = true;
+    try {
+      canContinue = await AppUpdatePrompt.maybeShow(
+        context,
+        appKey: 'merchant',
+      );
+    } catch (error) {
+      debugPrint('Merchant splash update check failed: $error');
+    }
     if (!mounted || !canContinue) return;
 
     if (auth.isLoggedIn) {

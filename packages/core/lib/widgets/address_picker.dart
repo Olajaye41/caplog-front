@@ -83,7 +83,8 @@ class _AddressPickerState extends State<AddressPicker> {
     }
     try {
       final pos = await Geolocator.getCurrentPosition();
-      _map?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 16));
+      _map?.animateCamera(
+          CameraUpdate.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 16));
     } catch (e) {
       debugPrint('Error getting location: $e');
     }
@@ -169,7 +170,8 @@ class _AddressPickerState extends State<AddressPicker> {
         ),
         title: const Text(
           'Set Business Location',
-          style: const TextStyle(fontWeight: FontWeight.w800, color: AppTheme.text, fontSize: 16),
+          style: TextStyle(
+              fontWeight: FontWeight.w800, color: AppTheme.text, fontSize: 16),
         ),
       ),
       body: Column(
@@ -209,7 +211,8 @@ class _AddressPickerState extends State<AddressPicker> {
                 // Map fills all space
                 Positioned.fill(
                   child: GoogleMap(
-                    initialCameraPosition: CameraPosition(target: _currentPos!, zoom: 15),
+                    initialCameraPosition:
+                        CameraPosition(target: _currentPos!, zoom: 15),
                     onMapCreated: (c) => _map = c,
                     myLocationEnabled: _permissionGranted,
                     myLocationButtonEnabled: false,
@@ -236,7 +239,9 @@ class _AddressPickerState extends State<AddressPicker> {
                         Icons.location_on_rounded,
                         size: 52,
                         color: AppTheme.primary,
-                        shadows: const [Shadow(blurRadius: 8, color: Colors.black26)],
+                        shadows: const [
+                          Shadow(blurRadius: 8, color: Colors.black26)
+                        ],
                       ),
                     ),
                   ),
@@ -253,8 +258,11 @@ class _AddressPickerState extends State<AddressPicker> {
                         itemBuilder: (context, index) {
                           final s = _suggestions[index];
                           return ListTile(
-                            leading: const Icon(Icons.location_on_outlined, color: AppTheme.muted),
-                            title: Text(s.placeName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                            leading: const Icon(Icons.location_on_outlined,
+                                color: AppTheme.muted),
+                            title: Text(s.placeName,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600)),
                             subtitle: Text(s.label),
                             onTap: () => _onSuggestionTap(s),
                           );
@@ -271,7 +279,8 @@ class _AddressPickerState extends State<AddressPicker> {
                     onPressed: _goToCurrentLocation,
                     backgroundColor: Colors.white,
                     elevation: 4,
-                    child: const Icon(Icons.my_location, color: AppTheme.primary),
+                    child:
+                        const Icon(Icons.my_location, color: AppTheme.primary),
                   ),
                 ),
               ],

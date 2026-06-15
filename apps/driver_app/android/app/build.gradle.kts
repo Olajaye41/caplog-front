@@ -22,6 +22,9 @@ if (localPropertiesFile.exists()) {
 
 val flutterVersionCode = localProperties.getProperty("flutter.versionCode")?.toInt() ?: 1
 val flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "1.0.0"
+val googleMapsApiKey = localProperties.getProperty("GOOGLE_MAPS_API_KEY")
+    ?: System.getenv("GOOGLE_MAPS_API_KEY")
+    ?: ""
 
 android {
     namespace = "com.driver.caplog"
@@ -36,6 +39,7 @@ android {
         targetSdk = 36
         versionCode = flutterVersionCode
         versionName = flutterVersionName
+        manifestPlaceholders["googleMapsApiKey"] = googleMapsApiKey
         
         // ABI splits handle per-ABI filtering; avoid ndk abiFilters conflicts.
         // ndk {
@@ -109,4 +113,3 @@ dependencies {
     implementation("com.google.android.play:asset-delivery:2.2.2")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
-

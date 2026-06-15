@@ -23,7 +23,7 @@
         android:name="${applicationName}"
         android:label="Caplog Driver"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true">
 
         <meta-data
@@ -37,7 +37,7 @@
             android:resource="@style/NormalTheme" />
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="@string/google_maps_api_key" />
+            android:value="${googleMapsApiKey}" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="default_channel" />
@@ -82,6 +82,5 @@
         </intent>
     </queries>
 </manifest>
-
 
 

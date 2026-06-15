@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/auth_repository.dart';
 import 'package:core/theme.dart';
@@ -19,7 +18,8 @@ import 'widgets/incoming_order_popup.dart';
 import 'package:core/utils/fcm_utils.dart';
 import 'firebase_options.dart';
 
-final GlobalKey<NavigatorState> _merchantNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> _merchantNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 final FlutterLocalNotificationsPlugin _localNotifications =
     FlutterLocalNotificationsPlugin();
@@ -28,12 +28,7 @@ final FlutterLocalNotificationsPlugin _localNotifications =
 @pragma('vm:entry-point')
 Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
   if (Firebase.apps.isEmpty) {
-    final options = FirebaseOptionsResolver.resolveForCurrentPlatform();
-    if (options != null) {
-      await Firebase.initializeApp(options: options);
-    } else {
-      await Firebase.initializeApp();
-    }
+    await _initFirebase();
   }
   // Background messages are displayed by FCM automatically when the app is
   // killed; we just need to ensure Firebase is initialized.
@@ -43,25 +38,22 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await dotenv.load(fileName: '.env', isOptional: true);
   await AuthRepository.instance.init();
-  
+
   final authStore = AuthStore(AuthRepository.instance);
   AuthRepository.instance.setOnUnauthorized(() => authStore.logout());
 
-  final options = FirebaseOptionsResolver.resolveForCurrentPlatform();
-  if (options != null) {
-    await Firebase.initializeApp(options: options);
-  } else {
-    await Firebase.initializeApp();
-  }
+  final firebaseReady = await _initFirebase();
 
   // Register background handler
-  FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
+  if (firebaseReady) {
+    FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
+  }
 
-  // Request notification permission & initialize local notifications
-  await _ensureNotificationPermission();
-  await _initLocalNotifications();
+  if (firebaseReady) {
+    await _initLocalNotifications();
+  }
   await _initMessaging();
-  
+
   // Register FCM token with backend
   unawaited(FcmUtils.registerToken());
 
@@ -78,7 +70,8 @@ Future<void> main() async {
           create: (_) => OrderQueueProvider('', 0),
           update: (_, auth, prev) {
             final merchantId = auth.user?['merchant']?['id'] ?? 0;
-            final provider = prev ?? OrderQueueProvider(auth.token ?? '', merchantId);
+            final provider =
+                prev ?? OrderQueueProvider(auth.token ?? '', merchantId);
             provider.updateAuth(auth.token ?? '', merchantId);
             return provider;
           },
@@ -98,25 +91,31 @@ Future<void> main() async {
   );
 }
 
-Future<void> _ensureNotificationPermission() async {
+Future<bool> _initFirebase() async {
+  if (Firebase.apps.isNotEmpty) return true;
   try {
-    final status = await Permission.notification.status;
-    if (status.isDenied) {
-      await Permission.notification.request();
+    final options = FirebaseOptionsResolver.resolveForCurrentPlatform();
+    if (options != null) {
+      await Firebase.initializeApp(options: options);
+    } else {
+      await Firebase.initializeApp();
     }
-  } catch (e) {
-    debugPrint('Notification permission error: $e');
+    return true;
+  } catch (error) {
+    debugPrint('Firebase init failed; continuing without Firebase: $error');
+    return false;
   }
 }
 
 Future<void> _initLocalNotifications() async {
   const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
   const iosInit = DarwinInitializationSettings(
-    requestAlertPermission: true,
-    requestBadgePermission: true,
-    requestSoundPermission: true,
+    requestAlertPermission: false,
+    requestBadgePermission: false,
+    requestSoundPermission: false,
   );
-  const initSettings = InitializationSettings(android: androidInit, iOS: iosInit);
+  const initSettings =
+      InitializationSettings(android: androidInit, iOS: iosInit);
 
   await _localNotifications.initialize(
     settings: initSettings,
@@ -135,18 +134,13 @@ Future<void> _initLocalNotifications() async {
     ledColor: Color(0xFF048A33),
   );
   await _localNotifications
-      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(channel);
 }
 
 Future<void> _initMessaging() async {
   if (Firebase.apps.isEmpty) return;
-
-  await FirebaseMessaging.instance.requestPermission(
-    alert: true,
-    badge: true,
-    sound: true,
-  );
 
   // Handle message when app is opened from a terminated state
   final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
@@ -172,8 +166,9 @@ Future<void> _initMessaging() async {
 
 void _showForegroundNotification(RemoteMessage message) async {
   final notification = message.notification;
-  final title = notification?.title ?? message.data['title'] ?? 'New notification';
-  final body  = notification?.body  ?? message.data['body']  ?? '';
+  final title =
+      notification?.title ?? message.data['title'] ?? 'New notification';
+  final body = notification?.body ?? message.data['body'] ?? '';
 
   const details = NotificationDetails(
     android: AndroidNotificationDetails(
@@ -222,7 +217,8 @@ void _handleNotificationData(Map<String, dynamic> data) {
   final navigator = _merchantNavigatorKey.currentState;
   if (navigator == null) {
     // Retry in 500ms if navigator is not ready
-    Future.delayed(const Duration(milliseconds: 500), () => _handleNotificationData(data));
+    Future.delayed(
+        const Duration(milliseconds: 500), () => _handleNotificationData(data));
     return;
   }
 
@@ -254,6 +250,7 @@ class _MerchantRootState extends State<MerchantRoot> {
   }
 
   void _subscribeToPushes() {
+    if (Firebase.apps.isEmpty) return;
     FirebaseMessaging.onMessage.listen((message) {
       if (!mounted) return;
       context.read<IncomingOrderNotifier>().handlePush(message.data);
@@ -281,7 +278,8 @@ class _MerchantRootState extends State<MerchantRoot> {
       initialRoute: '/splash',
       routes: appRoutes,
       builder: (context, child) {
-        final incomingOrder = context.watch<IncomingOrderNotifier>().incomingOrder;
+        final incomingOrder =
+            context.watch<IncomingOrderNotifier>().incomingOrder;
         return Stack(
           children: [
             if (child != null) child,
@@ -290,11 +288,14 @@ class _MerchantRootState extends State<MerchantRoot> {
                 order: incomingOrder,
                 onAccept: () {
                   context.read<IncomingOrderNotifier>().dismiss();
-                  _merchantNavigatorKey.currentState?.pushNamed('/order-detail', arguments: incomingOrder);
+                  _merchantNavigatorKey.currentState
+                      ?.pushNamed('/order-detail', arguments: incomingOrder);
                 },
                 onDecline: () {
                   context.read<IncomingOrderNotifier>().dismiss();
-                  context.read<OrderQueueProvider>().declineOrder(incomingOrder.id);
+                  context
+                      .read<OrderQueueProvider>()
+                      .declineOrder(incomingOrder.id);
                 },
               ),
           ],

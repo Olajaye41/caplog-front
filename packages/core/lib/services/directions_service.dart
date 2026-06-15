@@ -95,7 +95,7 @@ class DirectionsService {
       if (rawSteps != null) {
         for (final raw in rawSteps) {
           final stepMap = safeMap(raw);
-          
+
           final stepPolyline = safeMap(stepMap['polyline']);
           final stepEncoded = stepPolyline['points']?.toString();
           if (stepEncoded != null && stepEncoded.isNotEmpty) {
@@ -150,7 +150,6 @@ class DirectionsService {
   static List<List<double>> decodePolyline(String encoded) {
     int index = 0, lat = 0, lng = 0;
     final coords = <List<double>>[];
-    int coordCount = 0;
     while (index < encoded.length) {
       int shift = 0, result = 0;
       int b;
@@ -178,7 +177,6 @@ class DirectionsService {
       final decodedLat = lat / 1e5;
 
       coords.add([decodedLng, decodedLat]);
-      coordCount++;
     }
     return coords;
   }

@@ -39,12 +39,13 @@ Future<void> main() async {
   AuthRepository.instance.setOnUnauthorized(() {
     authStore.logout();
   });
-  await _initFirebase();
+  final firebaseReady = await _initFirebase();
   if (!kIsWeb) {
     await VoiceService.instance.init();
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-    await ensureNotificationPermission();
-    await initLocalNotifications();
+    if (firebaseReady) {
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+      await initLocalNotifications();
+    }
   }
   await _initMessaging();
   // Register the device FCM token with backend
@@ -100,9 +101,9 @@ Future<void> ensureNotificationPermission() async {
 Future<void> initLocalNotifications() async {
   const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
   const iosInit = DarwinInitializationSettings(
-    requestAlertPermission: true,
-    requestBadgePermission: true,
-    requestSoundPermission: true,
+    requestAlertPermission: false,
+    requestBadgePermission: false,
+    requestSoundPermission: false,
   );
   const initSettings = InitializationSettings(
     android: androidInit,
@@ -162,23 +163,6 @@ Future<void> _initMessaging() async {
   final messaging = FirebaseMessaging.instance;
 
   try {
-    // Request permission from Firebase Messaging.
-    // On some platforms (like Web), if permission is "blocked", this may throw [firebase_messaging/permission-blocked].
-    await messaging.requestPermission(
-      alert: true,
-      announcement: false,
-      badge: true,
-      carPlay: false,
-      criticalAlert: false,
-      provisional: false,
-      sound: true,
-    );
-  } catch (e) {
-    debugPrint('Firebase Messaging permission request failed: $e');
-    // Gracefully continue; the app can still function without notifications.
-  }
-
-  try {
     _initialRemoteMessage = await messaging.getInitialMessage();
   } catch (e) {
     debugPrint('Error getting initial message: $e');
@@ -196,17 +180,23 @@ Future<void> _initMessaging() async {
   });
 }
 
-Future<void> _initFirebase() async {
-  if (Firebase.apps.isNotEmpty) return;
-  final options = FirebaseOptionsResolver.resolveForCurrentPlatform();
-  if (options != null) {
-    await Firebase.initializeApp(options: options);
-  } else {
-    if (kIsWeb) {
-      debugPrint('Firebase web options missing; skipping Firebase init.');
-      return;
+Future<bool> _initFirebase() async {
+  if (Firebase.apps.isNotEmpty) return true;
+  try {
+    final options = FirebaseOptionsResolver.resolveForCurrentPlatform();
+    if (options != null) {
+      await Firebase.initializeApp(options: options);
+    } else {
+      if (kIsWeb) {
+        debugPrint('Firebase web options missing; skipping Firebase init.');
+        return false;
+      }
+      await Firebase.initializeApp();
     }
-    await Firebase.initializeApp();
+    return true;
+  } catch (error) {
+    debugPrint('Firebase init failed; continuing without Firebase: $error');
+    return false;
   }
 }
 

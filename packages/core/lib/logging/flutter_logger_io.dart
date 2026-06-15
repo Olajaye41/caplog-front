@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb, TargetPlatform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart' as path;
 
 class FlutterLogger {
@@ -47,8 +47,7 @@ class FlutterLogger {
     if (file == null) return;
 
     final timestamp = DateTime.now().toIso8601String();
-    final buffer = StringBuffer()
-      ..write('[$timestamp] $level: $message');
+    final buffer = StringBuffer()..write('[$timestamp] $level: $message');
     if (details != null && details.isNotEmpty) {
       buffer
         ..write(' | ')
@@ -63,6 +62,7 @@ class FlutterLogger {
     }
     buffer.writeln();
 
-    await file.writeAsString(buffer.toString(), mode: FileMode.append, flush: true);
+    await file.writeAsString(buffer.toString(),
+        mode: FileMode.append, flush: true);
   }
 }

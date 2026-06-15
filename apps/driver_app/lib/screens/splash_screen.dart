@@ -19,8 +19,8 @@ class _DriverSplashScreenState extends State<DriverSplashScreen>
   @override
   void initState() {
     super.initState();
-    _controller =
-        AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _controller = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 900));
     _scale = Tween<double>(begin: 0.9, end: 1.0).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
     );
@@ -33,10 +33,15 @@ class _DriverSplashScreenState extends State<DriverSplashScreen>
 
   Future<void> _goNext() async {
     if (!mounted) return;
-    final canContinue = await AppUpdatePrompt.maybeShow(
-      context,
-      appKey: 'driver',
-    );
+    var canContinue = true;
+    try {
+      canContinue = await AppUpdatePrompt.maybeShow(
+        context,
+        appKey: 'driver',
+      );
+    } catch (error) {
+      debugPrint('Driver splash update check failed: $error');
+    }
     if (!mounted || !canContinue) return;
     final next =
         AuthRepository.instance.token != null ? '/dashboard' : '/login';

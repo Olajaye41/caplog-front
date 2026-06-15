@@ -21,8 +21,9 @@ Future<List<PlaceSuggestion>> searchWeb(
   if (autocompleteCtor == null) return const [];
   final autocompleteService = autocompleteCtor.callAsConstructor<JSObject>();
 
-  final getPredictions = autocompleteService['getPlacePredictions'] as JSFunction;
-  
+  final getPredictions =
+      autocompleteService['getPlacePredictions'] as JSFunction;
+
   final request = {
     'input': query,
     'componentRestrictions': {'country': 'ng'},
@@ -30,13 +31,14 @@ Future<List<PlaceSuggestion>> searchWeb(
 
   if (proximityLon != null && proximityLat != null) {
     final latLngCtor = maps['LatLng'] as JSFunction;
-    final location = latLngCtor.callAsConstructor<JSObject>(proximityLat.toJS, proximityLon.toJS);
+    final location = latLngCtor.callAsConstructor<JSObject>(
+        proximityLat.toJS, proximityLon.toJS);
     request['location'] = location;
     request['radius'] = 50000.toJS;
   }
 
   final completer = Completer<List<JSObject>>();
-  
+
   final callback = (JSArray<JSObject>? predictions, JSString? status) {
     if (status?.toDart == 'OK' && predictions != null) {
       final list = <JSObject>[];
@@ -70,31 +72,37 @@ Future<List<PlaceSuggestion>> searchWeb(
     final prediction = predictions[i];
     final placeId = (prediction['place_id'] as JSString).toDart;
     final description = (prediction['description'] as JSString).toDart;
-    
+
     final detailCompleter = Completer<PlaceSuggestion?>();
     final detailsRequest = {
       'placeId': placeId,
-      'fields': ['geometry', 'name', 'formatted_address', 'address_components'].jsify(),
+      'fields': ['geometry', 'name', 'formatted_address', 'address_components']
+          .jsify(),
     }.jsify() as JSObject;
 
     final detailCallback = (JSObject? result, JSString? status) {
       if (status?.toDart == 'OK' && result != null) {
-        final res = result as JSObject;
+        final res = result;
         final geometry = res['geometry'] as JSObject?;
         final location = geometry?['location'] as JSObject?;
-        final lat = (location?.callMethod('lat'.toJS) as JSNumber?)?.toDartDouble ?? 0.0;
-        final lng = (location?.callMethod('lng'.toJS) as JSNumber?)?.toDartDouble ?? 0.0;
+        final lat =
+            (location?.callMethod('lat'.toJS) as JSNumber?)?.toDartDouble ??
+                0.0;
+        final lng =
+            (location?.callMethod('lng'.toJS) as JSNumber?)?.toDartDouble ??
+                0.0;
         final name = (res['name'] as JSString?)?.toDart ?? description;
-        final address = (res['formatted_address'] as JSString?)?.toDart ?? description;
+        final address =
+            (res['formatted_address'] as JSString?)?.toDart ?? description;
         final componentsJS = res['address_components'] as JSArray?;
         final components = componentsJS?.dartify() as List? ?? [];
-        
+
         final placeName = PlaceSuggestion.formatPlaceName(
           formattedAddress: address,
           name: name,
           components: components,
         );
-        
+
         detailCompleter.complete(PlaceSuggestion(
           label: address,
           placeName: placeName,
@@ -107,7 +115,7 @@ Future<List<PlaceSuggestion>> searchWeb(
     }.toJS;
 
     getDetails.callAsFunction(placesService, detailsRequest, detailCallback);
-    
+
     final suggestion = await detailCompleter.future;
     if (suggestion != null) {
       suggestions.add(suggestion);
@@ -117,7 +125,8 @@ Future<List<PlaceSuggestion>> searchWeb(
   return suggestions;
 }
 
-Future<PlaceSuggestion?> reverseGeocodeWeb(double longitude, double latitude) async {
+Future<PlaceSuggestion?> reverseGeocodeWeb(
+    double longitude, double latitude) async {
   final google = globalContext['google'] as JSObject?;
   if (google == null) return null;
   final maps = google['maps'] as JSObject?;
@@ -133,23 +142,28 @@ Future<PlaceSuggestion?> reverseGeocodeWeb(double longitude, double latitude) as
   }.jsify() as JSObject;
 
   final completer = Completer<PlaceSuggestion?>();
-  
+
   final callback = (JSArray<JSObject>? results, JSString? status) {
     if (status?.toDart == 'OK' && results != null && results.length > 0) {
-      final res = results[0] as JSObject;
+      final res = results[0];
       final geometry = res['geometry'] as JSObject?;
       final location = geometry?['location'] as JSObject?;
-      final lat = (location?.callMethod('lat'.toJS) as JSNumber?)?.toDartDouble ?? latitude;
-      final lng = (location?.callMethod('lng'.toJS) as JSNumber?)?.toDartDouble ?? longitude;
-      final address = (res['formatted_address'] as JSString?)?.toDart ?? 'Unknown place';
+      final lat =
+          (location?.callMethod('lat'.toJS) as JSNumber?)?.toDartDouble ??
+              latitude;
+      final lng =
+          (location?.callMethod('lng'.toJS) as JSNumber?)?.toDartDouble ??
+              longitude;
+      final address =
+          (res['formatted_address'] as JSString?)?.toDart ?? 'Unknown place';
       final componentsJS = res['address_components'] as JSArray?;
       final components = componentsJS?.dartify() as List? ?? [];
-      
+
       final placeName = PlaceSuggestion.formatPlaceName(
         formattedAddress: address,
         components: components,
       );
-      
+
       completer.complete(PlaceSuggestion(
         label: address,
         placeName: placeName,
