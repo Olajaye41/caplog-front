@@ -1,5 +1,6 @@
 import 'package:core/api_client.dart';
 import 'package:core/api_exception.dart';
+import 'package:core/google_sign_in_config.dart';
 import 'package:core/logging/flutter_logger.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
@@ -32,11 +33,7 @@ class _DriverLoginScreenState extends State<DriverLoginScreen>
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(
-    clientId: kIsWeb || Platform.isAndroid
-        ? '654935455660-uie9jjt5j5bh43sikue0ajlepbf0s8l8.apps.googleusercontent.com'
-        : null,
-  );
+  final GoogleSignIn _googleSignIn = createGoogleSignIn();
 
   @override
   void initState() {

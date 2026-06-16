@@ -4,6 +4,7 @@ import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/api_service.dart';
 import 'package:core/services/polling.dart';
+import 'package:core/services/ringtone_service.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
@@ -41,6 +42,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   int _totalTrips = 0;
   IncomingOfferNotifier? _offerNotifier;
   int _lastHandledOfferRevision = 0;
+  Set<String> _knownOfferIds = const <String>{};
 
   @override
   void initState() {
@@ -68,6 +70,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   @override
   void dispose() {
     _offerNotifier?.removeListener(_handleIncomingOfferChanged);
+    RingtoneService.stop();
     _stopPings();
     _offerPoller?.stop();
     super.dispose();
@@ -108,6 +111,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         _offers = const <Map<String, dynamic>>[];
         _loadingOffers = false;
       });
+      _syncOfferRingtone(const <Map<String, dynamic>>[]);
       return;
     }
     unawaited(_startPings());
@@ -121,14 +125,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           _offers = const <Map<String, dynamic>>[];
           _loadingOffers = false;
         });
+        _syncOfferRingtone(const <Map<String, dynamic>>[]);
         return;
       }
       final res = await api.get(_offersPath(position));
+      final offers = _parseOffers(res);
       if (!mounted) return;
       setState(() {
-        _offers = _parseOffers(res);
+        _offers = offers;
         _loadingOffers = false;
       });
+      _syncOfferRingtone(offers);
       _startOfferPolling();
     } catch (err) {
       if (!mounted) return;
@@ -136,6 +143,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         _loadError = err.toString();
         _loadingOffers = false;
       });
+      _syncOfferRingtone(const <Map<String, dynamic>>[]);
     }
   }
 
@@ -151,6 +159,27 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       }
     }
     return nextOffers;
+  }
+
+  void _syncOfferRingtone(
+    List<Map<String, dynamic>> offers, {
+    bool ringForNewOffers = true,
+  }) {
+    final nextIds = offers
+        .map((offer) => (offer['id'] ?? offer['ride_id'])?.toString())
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final hasNewOffer = nextIds.any((id) => !_knownOfferIds.contains(id));
+    _knownOfferIds = nextIds;
+
+    if (nextIds.isEmpty) {
+      RingtoneService.stop();
+      return;
+    }
+    if (ringForNewOffers && hasNewOffer) {
+      RingtoneService.start();
+    }
   }
 
   void _startOfferPolling() {
@@ -170,6 +199,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       onData: (offers) {
         if (!mounted || _loadingOffers) return;
         setState(() => _offers = offers);
+        _syncOfferRingtone(offers);
       },
     );
     _offerPoller = poller;
@@ -310,6 +340,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     final rideId = offer['id'];
     final parsedId = _readInt(rideId);
     if (parsedId == null) return;
+    RingtoneService.stop();
     setState(() => _acceptingId = parsedId);
     final api =
         ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
@@ -351,9 +382,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     if (id == null) return;
 
     // Optimistically remove from UI
+    final remainingOffers =
+        _offers.where((item) => _readInt(item['id']) != id).toList();
     setState(() {
-      _offers = _offers.where((item) => _readInt(item['id']) != id).toList();
+      _offers = remainingOffers;
     });
+    _syncOfferRingtone(remainingOffers, ringForNewOffers: false);
 
     final api =
         ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
@@ -1292,7 +1326,8 @@ class _RideOfferCardState extends State<_RideOfferCard> {
   void didUpdateWidget(covariant _RideOfferCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_readInt(oldWidget.offer['id']) != _readInt(widget.offer['id']) ||
-        oldWidget.offer['offer_expires_at'] != widget.offer['offer_expires_at']) {
+        oldWidget.offer['offer_expires_at'] !=
+            widget.offer['offer_expires_at']) {
       _expiredNotified = false;
       _remainingSeconds = _readRemainingSeconds(widget.offer);
       _startCountdown();
@@ -1765,9 +1800,8 @@ class _OfferCountdownPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final urgent = seconds <= 8;
-    final progress = totalSeconds <= 0
-        ? 0.0
-        : (seconds / totalSeconds).clamp(0.0, 1.0);
+    final progress =
+        totalSeconds <= 0 ? 0.0 : (seconds / totalSeconds).clamp(0.0, 1.0);
     final background = urgent ? AppTheme.error : AppTheme.accent;
     final foreground = urgent ? Colors.white : AppTheme.text;
 

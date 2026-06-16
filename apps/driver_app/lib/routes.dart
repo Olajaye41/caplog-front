@@ -3,7 +3,6 @@ import 'screens/driver_login_screen.dart';
 import 'screens/driver_registration_screen.dart';
 import 'screens/driver_forgot_password_screen.dart';
 import 'screens/dashboard_screen.dart';
-import 'screens/ride_request_sheet.dart';
 import 'screens/earnings_screen.dart';
 import 'screens/edit_profile_screen.dart';
 import 'screens/help_support_screen.dart';
@@ -39,7 +38,6 @@ final Map<String, WidgetBuilder> appRoutes = {
   '/register': (_) => const DriverRegistrationScreen(),
   '/driver-forgot-password': (_) => const DriverForgotPasswordScreen(),
   '/otp': (_) => const DriverOtpVerificationScreen(),
-  '/ride-sheet': (_) => _shell(0, const RideRequestSheet()),
   '/earnings': (_) => _shell(2, const DriverEarningsScreen()),
   '/edit-profile': (_) => _shell(4, const DriverEditProfileScreen()),
   '/help': (_) => const DriverHelpSupportScreen(),

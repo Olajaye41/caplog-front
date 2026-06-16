@@ -60,11 +60,12 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   String? _socketChannel;
   bool _deliveryProofShown = false;
   String? _deliveryProofUrl;
-  Timer? _pollTimer;          // fallback poll when socket events are missed
+  Timer? _pollTimer; // fallback poll when socket events are missed
   DateTime? _lastSocketEvent; // tracks last socket activity
   final TextEditingController _promoController = TextEditingController();
   bool _promoApplying = false;
   String? _promoMessage;
+  bool _cancellingRide = false;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -130,7 +131,9 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       final status = (_rideStatus ?? '').toLowerCase();
-      if (status == 'completed' || status == 'cancelled' || status == 'canceled') {
+      if (status == 'completed' ||
+          status == 'cancelled' ||
+          status == 'canceled') {
         _pollTimer?.cancel();
         return;
       }
@@ -174,7 +177,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     final targetRide = _readString(payload['ride_id']) ??
         _readString(_mapFrom(payload['ride'])?['id']);
     if (targetRide != null && targetRide != rideId) {
-      debugPrint('   ⚠️  Skipping: ride mismatch (expected: $rideId, got: $targetRide)');
+      debugPrint(
+          '   ⚠️  Skipping: ride mismatch (expected: $rideId, got: $targetRide)');
       return;
     }
 
@@ -207,7 +211,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
     // Debug logging for driver position
     if (driverLoc != null) {
-      debugPrint('🚗 Driver position parsed: (${driverLoc.latitude}, ${driverLoc.longitude})');
+      debugPrint(
+          '🚗 Driver position parsed: (${driverLoc.latitude}, ${driverLoc.longitude})');
     } else {
       debugPrint('⚠️  No driver location in payload');
     }
@@ -279,8 +284,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         });
       } else {
         setState(() {
-          _promoMessage =
-              res['message']?.toString() ?? 'Invalid promo code.';
+          _promoMessage = res['message']?.toString() ?? 'Invalid promo code.';
         });
       }
     } catch (error) {
@@ -375,14 +379,15 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
     final rideDriver = _mapFrom(ride?['driver']);
     final payloadDriver = _mapFrom(payload['driver']);
-    final fromDriver = _parseDriverPosition(payloadDriver?['driver_location']) ??
-        _parseDriverPosition(payloadDriver?['location']) ??
-        _parseDriverPosition(payloadDriver?['current_location']) ??
-        _parseDriverPosition(payloadDriver?['last_location']) ??
-        _parseDriverPosition(rideDriver?['driver_location']) ??
-        _parseDriverPosition(rideDriver?['location']) ??
-        _parseDriverPosition(rideDriver?['current_location']) ??
-        _parseDriverPosition(rideDriver?['last_location']);
+    final fromDriver =
+        _parseDriverPosition(payloadDriver?['driver_location']) ??
+            _parseDriverPosition(payloadDriver?['location']) ??
+            _parseDriverPosition(payloadDriver?['current_location']) ??
+            _parseDriverPosition(payloadDriver?['last_location']) ??
+            _parseDriverPosition(rideDriver?['driver_location']) ??
+            _parseDriverPosition(rideDriver?['location']) ??
+            _parseDriverPosition(rideDriver?['current_location']) ??
+            _parseDriverPosition(rideDriver?['last_location']);
     if (fromDriver != null) return fromDriver;
 
     return _parseDriverPosition(payload['location']) ??
@@ -460,7 +465,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         );
       }
     } catch (error, stackTrace) {
-      developer.log('Failed to initiate driver call', error: error, stackTrace: stackTrace);
+      developer.log('Failed to initiate driver call',
+          error: error, stackTrace: stackTrace);
       if (_activeCallId != null) {
         try {
           final api = ApiClient(baseUrl: apiBase, authToken: token);
@@ -492,7 +498,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         'target': 'driver',
       });
     } catch (error, stackTrace) {
-      developer.log('Failed to send chat message', error: error, stackTrace: stackTrace);
+      developer.log('Failed to send chat message',
+          error: error, stackTrace: stackTrace);
       _showCommunicationError(error);
     }
   }
@@ -638,8 +645,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     final promoDiscount = _readDouble(_ridePayload?['promo_discount']);
     final fare = _readDouble(_ridePayload?['fare']);
     final total = _readDouble(_ridePayload?['total']);
-    final canApplyPromo = !['completed', 'cancelled']
-        .contains((_rideStatus ?? '').toLowerCase());
+    final canApplyPromo =
+        !['completed', 'cancelled'].contains((_rideStatus ?? '').toLowerCase());
     final width = MediaQuery.of(context).size.width;
     final isDesktop = width >= 1200;
     final isTablet = width >= 760 && width < 1200;
@@ -708,7 +715,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 status: statusLabel,
                 subtitle: distanceLabel,
                 eta: etaLabel,
-                verificationCode: _ridePayload?['verification_code']?.toString(),
+                verificationCode:
+                    _ridePayload?['verification_code']?.toString(),
                 onClose: () {
                   setState(() {
                     _mapExpanded = false;
@@ -845,7 +853,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           SlideUpItem(
             index: 0,
             child: Padding(
-              padding: EdgeInsets.fromLTRB(horizontalPadding, 6, horizontalPadding, 16),
+              padding: EdgeInsets.fromLTRB(
+                  horizontalPadding, 6, horizontalPadding, 16),
               child: _PromoCodePanel(
                 controller: _promoController,
                 applying: _promoApplying,
@@ -871,7 +880,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
               driver: driver,
               canConfirmDelivery:
                   (_rideStatus ?? '').toLowerCase() == 'awaiting_confirmation',
-              canCancelRide: _canCancelRide,
+              canCancelRide: _canCancelRide && !_cancellingRide,
               onShareTrip: () => Navigator.of(context).pushNamed(
                 '/share',
                 arguments: data.toShareSheetArgs(
@@ -925,6 +934,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   }
 
   Future<void> _cancelRide() async {
+    if (_cancellingRide) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -945,9 +955,44 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         ],
       ),
     );
-    if (confirm == true) {
+    if (confirm != true) return;
+    if (!mounted) return;
+
+    final rideId = _currentRideId();
+    if (rideId == null) {
+      _showCommunicationError('Ride details are not available yet.');
+      return;
+    }
+
+    final token = context.read<AuthStore>().token;
+    if (token == null) {
+      _showCommunicationError('Please log in to cancel this request.');
+      return;
+    }
+
+    setState(() => _cancellingRide = true);
+    try {
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      final encodedId = Uri.encodeComponent(rideId);
+      final res = await api.post('/rides/$encodedId/cancel', {
+        'ride_id': rideId,
+      });
+      _pollTimer?.cancel();
+      _handleRidePayload(_ensureMap(res));
       if (!mounted) return;
       Navigator.of(context).pop({'status': 'cancelled'});
+    } catch (error, stackTrace) {
+      developer.log(
+        'Failed to cancel active ride',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (!mounted) return;
+      _showCommunicationError('Unable to cancel request: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _cancellingRide = false);
+      }
     }
   }
 
@@ -1120,13 +1165,13 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     }
     return status.isEmpty ||
         ![
-          'accepted',
-          'enroute_pickup',
-          'arrived_pickup',
-          'driver_arrived',
           'completed',
           'cancelled',
           'canceled',
+          'picked_up',
+          'pickedup',
+          'package_picked_up',
+          'parcel_picked_up',
           'on_trip',
           'trip_started',
           'ride_in_progress',
@@ -1248,7 +1293,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 subtitle: subtitle,
                 eta: eta,
                 progress: null,
-                verificationCode: _ridePayload?['verification_code']?.toString(),
+                verificationCode:
+                    _ridePayload?['verification_code']?.toString(),
               ),
             ),
           ),
@@ -1277,7 +1323,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
       return;
     }
 
-    debugPrint('📌 Updating driver marker at (${position.latitude}, ${position.longitude})');
+    debugPrint(
+        '📌 Updating driver marker at (${position.latitude}, ${position.longitude})');
 
     final icon = await _ensureDriverMarkerIcon();
     final bearing = _computeBearing(position);
@@ -1317,20 +1364,18 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     final lat2 = target.latitude * pi / 180;
     final dLon = (target.longitude - origin.longitude) * pi / 180;
     final y = sin(dLon) * cos(lat2);
-    final x = cos(lat1) * sin(lat2) -
-        sin(lat1) * cos(lat2) * cos(dLon);
+    final x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon);
     final bearing = atan2(y, x);
     return (bearing * 180 / pi + 360) % 360;
   }
 
   LiveLatLng? _routeTarget() {
     final status = (_rideStatus ?? '').toLowerCase();
-    final destination =
-        status == 'on_trip' ||
-                status == 'enroute_dropoff' ||
-                status == 'trip_started'
-            ? (_data?.dropoff ?? _data?.pickup)
-            : (_data?.pickup ?? _data?.dropoff);
+    final destination = status == 'on_trip' ||
+            status == 'enroute_dropoff' ||
+            status == 'trip_started'
+        ? (_data?.dropoff ?? _data?.pickup)
+        : (_data?.pickup ?? _data?.dropoff);
     return destination;
   }
 
@@ -1380,8 +1425,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     );
 
     final picture = recorder.endRecording();
-    final image =
-        await picture.toImage(canvasSize.width.toInt(), canvasSize.height.toInt());
+    final image = await picture.toImage(
+        canvasSize.width.toInt(), canvasSize.height.toInt());
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     _driverMarkerImage = bytes!.buffer.asUint8List();
     return _driverMarkerImage!;
@@ -1458,7 +1503,6 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     return (a.latitude - b.latitude).abs() < epsilon &&
         (a.longitude - b.longitude).abs() < epsilon;
   }
-
 }
 
 class LiveTrackingData {
@@ -1494,12 +1538,10 @@ class LiveTrackingData {
   final int acceptedRequestLimit;
   final String? paymentMethodId;
 
-  String get etaLabel =>
-      etaMinutes == null ? '—' : '${etaMinutes!} min';
+  String get etaLabel => etaMinutes == null ? '—' : '${etaMinutes!} min';
   bool get isShared => (deliveryType ?? '').toLowerCase() == 'shared';
   bool get isInstant => !isShared;
   int get requestLimit => max(1, acceptedRequestLimit);
-
 
   Map<String, dynamic> toShareSheetArgs({
     LiveTrackingDriver? driverOverride,
@@ -1573,10 +1615,13 @@ class LiveTrackingData {
         if (rideTitle != null) 'ride_name': rideTitle,
       },
       if (ridePayload?['total'] != null) 'total': ridePayload!['total'],
-      if (ridePayload?['distance_km'] != null) 'distance_km': ridePayload!['distance_km'],
-      if (ridePayload?['duration_min'] != null) 'duration_min': ridePayload!['duration_min'],
+      if (ridePayload?['distance_km'] != null)
+        'distance_km': ridePayload!['distance_km'],
+      if (ridePayload?['duration_min'] != null)
+        'duration_min': ridePayload!['duration_min'],
       if (methodId != null) 'payment_method_id': methodId,
-      if (isCash && methodId != 'cash_transfer' && methodId != 'cash_atm') 'payment_method_id': 'cash',
+      if (isCash && methodId != 'cash_transfer' && methodId != 'cash_atm')
+        'payment_method_id': 'cash',
       if (isCash) 'payment_type': 'cash',
       if (isCash) 'payment_channel': 'cash',
       if (isPaystackOpen) 'payment_channel': 'paystack',
@@ -1609,13 +1654,11 @@ class LiveTrackingData {
         _readDouble(option?['distance_km']) ??
         _readDouble(ride?['distance_km']);
     final driver = LiveTrackingDriver.fromMap(driverRaw);
-    final pickupAddressRaw =
-        _readString(root['pickupAddress']) ??
-            _readString(ride?['pickup_address']);
+    final pickupAddressRaw = _readString(root['pickupAddress']) ??
+        _readString(ride?['pickup_address']);
     final pickupAddress = pickupAddressRaw?.trim() ?? '';
-    final dropoffAddressRaw =
-        _readString(root['dropoffAddress']) ??
-            _readString(ride?['dropoff_address']);
+    final dropoffAddressRaw = _readString(root['dropoffAddress']) ??
+        _readString(ride?['dropoff_address']);
     final dropoffAddress = dropoffAddressRaw?.trim() ?? '';
     final pickupLat =
         _readDouble(root['pickup_lat']) ?? _readDouble(ride?['pickup_lat']);
@@ -1625,15 +1668,13 @@ class LiveTrackingData {
         _readDouble(root['dropoff_lat']) ?? _readDouble(ride?['dropoff_lat']);
     final dropLng =
         _readDouble(root['dropoff_lng']) ?? _readDouble(ride?['dropoff_lng']);
-    final rideId = _readString(root['rideId']) ??
-        _readString(ride?['id']);
+    final rideId = _readString(root['rideId']) ?? _readString(ride?['id']);
     final paymentMethodId = _readString(root['payment_method_id']) ??
         _readString(root['payment_method']) ??
         _readString(ride?['payment_method_id']) ??
         _readString(ride?['payment_method']);
     final passengerNameRaw =
-        _readString(root['passenger_name']) ??
-            _readString(passenger?['name']);
+        _readString(root['passenger_name']) ?? _readString(passenger?['name']);
     final passengerName = passengerNameRaw?.trim() ?? '';
     final deliveryTypeRaw = (_readString(root['delivery_type']) ??
             _readString(option?['delivery_type']) ??
@@ -1723,8 +1764,9 @@ class LiveTrackingDriver {
     final profile = _mapFrom(map['profile']);
     final driverMeta = _mapFrom(map['driver']);
     final vehicles = map['vehicles'] ?? driverMeta?['vehicles'];
-    final firstVehicle =
-        vehicles is List && vehicles.isNotEmpty ? _mapFrom(vehicles.first) : null;
+    final firstVehicle = vehicles is List && vehicles.isNotEmpty
+        ? _mapFrom(vehicles.first)
+        : null;
     final name = _readString(map['name']) ??
         _readString(map['driver_name']) ??
         _readString(map['full_name']) ??
@@ -1738,23 +1780,20 @@ class LiveTrackingDriver {
         _readString(map['vehicle_plate']) ??
         _readString(map['plate_number']) ??
         _readString(firstVehicle?['plate_number']);
-    final vehicleColor =
-        _readString(map['vehicle_color']) ??
+    final vehicleColor = _readString(map['vehicle_color']) ??
         _readString(map['color']) ??
         _readString(driverMeta?['vehicle_color']) ??
         _readString(driverMeta?['color']) ??
         _readString(firstVehicle?['color']);
     final tripCode = _readString(map['trip_code']) ?? _readString(map['code']);
-    final make =
-        _readString(map['vehicle_make']) ??
-            _readString(map['make']) ??
-            _readString(driverMeta?['vehicle_make']) ??
-            _readString(driverMeta?['make']);
-    final model =
-        _readString(map['vehicle_model']) ??
-            _readString(map['model']) ??
-            _readString(driverMeta?['vehicle_model']) ??
-            _readString(driverMeta?['model']);
+    final make = _readString(map['vehicle_make']) ??
+        _readString(map['make']) ??
+        _readString(driverMeta?['vehicle_make']) ??
+        _readString(driverMeta?['make']);
+    final model = _readString(map['vehicle_model']) ??
+        _readString(map['model']) ??
+        _readString(driverMeta?['vehicle_model']) ??
+        _readString(driverMeta?['model']);
     final phone = _readString(map['phone']) ??
         _readString(map['driver_phone']) ??
         _readString(map['contact']) ??
@@ -1767,18 +1806,17 @@ class LiveTrackingDriver {
 
     return LiveTrackingDriver(
       name: name?.trim(),
-      rating: _readDouble(map['rating']) ??
-          _readDouble(map['driver_rating']),
+      rating: _readDouble(map['rating']) ?? _readDouble(map['driver_rating']),
       vehicle: vehicle,
       plate: plate,
       vehicleColor: vehicleColor,
       tripCode: tripCode,
-        avatarUrl: _readString(map['avatar_url']) ??
-            _readString(map['avatar']) ??
-            _readString(map['photo']) ??
-            _readString(profile?['avatar_url']) ??
-            _readString(profile?['avatar']) ??
-            _readString(profile?['photo']),
+      avatarUrl: _readString(map['avatar_url']) ??
+          _readString(map['avatar']) ??
+          _readString(map['photo']) ??
+          _readString(profile?['avatar_url']) ??
+          _readString(profile?['avatar']) ??
+          _readString(profile?['photo']),
       bikeMake: make ?? _readString(firstVehicle?['make']),
       bikeModel: model ?? _readString(firstVehicle?['model']),
       bikeColor: vehicleColor ?? _readString(firstVehicle?['color']),
@@ -1918,8 +1956,8 @@ class _LiveMapStatusCard extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: AppTheme.accent.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: AppTheme.accent.withValues(alpha: 0.3)),
+                  border:
+                      Border.all(color: AppTheme.accent.withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1947,7 +1985,8 @@ class _LiveMapStatusCard extends StatelessWidget {
               decoration: BoxDecoration(
                 color: AppTheme.secondary.withValues(alpha: 0.05),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.secondary.withValues(alpha: 0.1)),
+                border: Border.all(
+                    color: AppTheme.secondary.withValues(alpha: 0.1)),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2109,7 +2148,8 @@ class _DriverDetailsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final avatarUrl = _resolveMediaUrlForAvatar(driver?.avatarUrl)?.trim() ?? '';
+    final avatarUrl =
+        _resolveMediaUrlForAvatar(driver?.avatarUrl)?.trim() ?? '';
     final name = driver?.name?.trim() ?? '—';
     final initials = name != '—'
         ? name
@@ -2157,9 +2197,8 @@ class _DriverDetailsPanel extends StatelessWidget {
                   CircleAvatar(
                     radius: 36,
                     backgroundColor: AppTheme.primarySoft,
-                    backgroundImage: avatarUrl.isNotEmpty
-                        ? NetworkImage(avatarUrl)
-                        : null,
+                    backgroundImage:
+                        avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
                     child: avatarUrl.isEmpty
                         ? Text(
                             initials.toUpperCase(),
@@ -2182,8 +2221,8 @@ class _DriverDetailsPanel extends StatelessWidget {
                         border: Border.fromBorderSide(
                             BorderSide(color: Colors.white, width: 2.5)),
                       ),
-                      child:
-                          const Icon(Icons.check, size: 12, color: Colors.white),
+                      child: const Icon(Icons.check,
+                          size: 12, color: Colors.white),
                     ),
                   ),
                 ],
@@ -2209,7 +2248,8 @@ class _DriverDetailsPanel extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFFFC857).withValues(alpha: 0.15),
+                            color:
+                                const Color(0xFFFFC857).withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Row(
@@ -2218,7 +2258,9 @@ class _DriverDetailsPanel extends StatelessWidget {
                                   size: 16, color: Color(0xFFFFC857)),
                               const SizedBox(width: 4),
                               Text(
-                                rating != null ? rating.toStringAsFixed(1) : '—',
+                                rating != null
+                                    ? rating.toStringAsFixed(1)
+                                    : '—',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w800,
                                   fontSize: 13,
@@ -2374,8 +2416,8 @@ class _PromoCodePanel extends StatelessWidget {
                     hintText: 'Enter code',
                     filled: true,
                     fillColor: const Color(0xFFF8FAFC),
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                       borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
@@ -2720,7 +2762,8 @@ String? _extractDeliveryPhotoUrl(Map<String, dynamic>? ride) {
     final direct = _readString(raw);
     if (direct != null) return direct;
     final nested = _mapFrom(raw);
-    final nestedUrl = _readString(nested?['url']) ?? _readString(nested?['path']);
+    final nestedUrl =
+        _readString(nested?['url']) ?? _readString(nested?['path']);
     if (nestedUrl != null) return nestedUrl;
   }
   return null;
@@ -2734,7 +2777,8 @@ String? _resolveMediaUrlForAvatar(String? raw) {
     final uri = Uri.tryParse(trimmed);
     if (uri == null || uri.host.isEmpty) return trimmed;
     final api = Uri.parse(apiBase);
-    if (_shouldRewriteHostGlobal(uri.host, api.host) || uri.scheme != api.scheme) {
+    if (_shouldRewriteHostGlobal(uri.host, api.host) ||
+        uri.scheme != api.scheme) {
       return _replaceHostGlobal(uri, _apiHostGlobal());
     }
     if (uri.path.startsWith('/storage/')) {
@@ -2748,6 +2792,7 @@ String? _resolveMediaUrlForAvatar(String? raw) {
   if (normalized.startsWith('storage/')) return '$base/$normalized';
   return '$base/$normalized';
 }
+
 bool _isLoopbackHostGlobal(String host) {
   final normalized = host.toLowerCase();
   return normalized == 'localhost' ||
@@ -2784,6 +2829,7 @@ String _normalizeMediaPathGlobal(String path) {
   }
   return value;
 }
+
 String _apiHostGlobal() {
   final uri = Uri.parse(apiBase);
   final port = uri.hasPort ? ':${uri.port}' : '';
@@ -2795,4 +2841,3 @@ String _replaceHostGlobal(Uri uri, String base) {
   final original = '${uri.scheme}://${uri.host}$suffix';
   return uri.toString().replaceFirst(original, base);
 }
-

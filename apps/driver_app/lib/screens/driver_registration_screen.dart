@@ -1,6 +1,7 @@
 import 'package:core/api_client.dart';
 import 'package:core/config.dart';
 import 'package:core/api_exception.dart';
+import 'package:core/google_sign_in_config.dart';
 import 'package:core/logging/flutter_logger.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
@@ -40,11 +41,7 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(
-    clientId: kIsWeb || Platform.isAndroid
-        ? '654935455660-uie9jjt5j5bh43sikue0ajlepbf0s8l8.apps.googleusercontent.com'
-        : null,
-  );
+  final GoogleSignIn _googleSignIn = createGoogleSignIn();
 
   @override
   void initState() {
@@ -75,7 +72,6 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
     _confirmCtrl.dispose();
     super.dispose();
   }
-
 
   Future<void> _submit(String channel) async {
     setState(() {
@@ -130,13 +126,13 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
   Future<void> _handleSubmit() async {
     if (_loading) return;
     if (!_formKey.currentState!.validate()) return;
-    
+
     // Check password match if needed (matching logic was inside picker previously)
     if (_passwordCtrl.text != _confirmCtrl.text) {
       setState(() => _error = 'Passwords do not match');
       return;
     }
-    
+
     await _submit('sms');
   }
 
@@ -196,10 +192,11 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                     const SizedBox(height: 24),
                     Text(
                       'Become a driver',
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.text,
-                          ),
+                      style:
+                          Theme.of(context).textTheme.headlineMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.text,
+                              ),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -437,7 +434,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                                   ),
                                   onPressed: () {
                                     setState(() {
-                                      _obscureConfirmPassword = !_obscureConfirmPassword;
+                                      _obscureConfirmPassword =
+                                          !_obscureConfirmPassword;
                                     });
                                   },
                                 ),
@@ -543,7 +541,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                               children: [
                                 const Expanded(child: Divider()),
                                 Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
                                   child: Text(
                                     'OR',
                                     style: TextStyle(
@@ -567,17 +566,22 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                                         'https://cdn1.iconfinder.com/data/icons/google-s-logo/150/Google_Icons-09-512.png',
                                         width: 24,
                                         height: 24,
-                                        errorBuilder: (context, error, stackTrace) => const Icon(Icons.g_mobiledata, size: 30),
+                                        errorBuilder:
+                                            (context, error, stackTrace) =>
+                                                const Icon(Icons.g_mobiledata,
+                                                    size: 30),
                                       ),
                                       label: 'Google',
                                       onTap: () => _handleSocialLogin('google'),
                                     ),
                                   ),
                                 if (kIsWeb || Platform.isIOS) ...[
-                                  if (kIsWeb || Platform.isAndroid) const SizedBox(width: 16),
+                                  if (kIsWeb || Platform.isAndroid)
+                                    const SizedBox(width: 16),
                                   Expanded(
                                     child: _buildSocialButton(
-                                      icon: const Icon(Icons.apple, size: 28, color: Colors.black),
+                                      icon: const Icon(Icons.apple,
+                                          size: 28, color: Colors.black),
                                       label: 'Apple',
                                       onTap: () => _handleSocialLogin('apple'),
                                     ),
@@ -724,7 +728,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
         return;
       }
 
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+      final GoogleSignInAuthentication googleAuth =
+          await googleUser.authentication;
       final String? idToken = googleAuth.idToken;
 
       if (idToken == null) {
@@ -754,23 +759,35 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
       final authToken = response['token'];
       if (authToken != null && user != null) {
         await context.read<AuthStore>().loginWithToken(authToken, user);
-        
+
         if (mounted) {
           final driver = user['driver'];
           if (driver != null) {
-            final status = driver['onboarding_status']?.toString() ?? 'pending_profile';
-            final onboardedStatuses = ['pending_payout', 'pending_safety', 'pending_review', 'approved', 'completed'];
-            
+            final status =
+                driver['onboarding_status']?.toString() ?? 'pending_profile';
+            final onboardedStatuses = [
+              'pending_payout',
+              'pending_safety',
+              'pending_review',
+              'approved',
+              'completed'
+            ];
+
             if (onboardedStatuses.contains(status)) {
-              Navigator.pushNamedAndRemoveUntil(context, '/dashboard', (route) => false);
+              Navigator.pushNamedAndRemoveUntil(
+                  context, '/dashboard', (route) => false);
             } else {
               String nextRoute = '/onboarding/profile';
-              if (status == 'pending_vehicle') nextRoute = '/onboarding/motorcycle';
-              if (status == 'pending_documents') nextRoute = '/onboarding/documents';
-              Navigator.pushNamedAndRemoveUntil(context, nextRoute, (route) => false);
+              if (status == 'pending_vehicle')
+                nextRoute = '/onboarding/motorcycle';
+              if (status == 'pending_documents')
+                nextRoute = '/onboarding/documents';
+              Navigator.pushNamedAndRemoveUntil(
+                  context, nextRoute, (route) => false);
             }
           } else {
-            Navigator.pushNamedAndRemoveUntil(context, '/dashboard', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/dashboard', (route) => false);
           }
         }
       }
@@ -790,7 +807,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
     }
   }
 
-  void _showPhoneInputDialog(String provider, String token, String? email, String? name) {
+  void _showPhoneInputDialog(
+      String provider, String token, String? email, String? name) {
     final phoneCtrl = TextEditingController();
     showDialog(
       context: context,
@@ -808,7 +826,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
               ),
               Text(
                 name ?? email ?? '',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
               if (name != null && email != null)
                 Text(
@@ -817,7 +836,8 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                 ),
               const Divider(height: 24),
             ],
-            const Text('Please provide your phone number to complete registration.'),
+            const Text(
+                'Please provide your phone number to complete registration.'),
             const SizedBox(height: 16),
             TextField(
               controller: phoneCtrl,
@@ -839,7 +859,7 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
               if (phoneCtrl.text.trim().isEmpty) return;
               final navigator = Navigator.of(context);
               Navigator.pop(dialogCtx);
-              
+
               if (mounted) setState(() => _loading = true);
               try {
                 final api = ApiClient(baseUrl: apiBase);
@@ -855,17 +875,21 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen>
                 final user = response['user'];
                 final authToken = response['token'];
                 if (authToken != null && user != null) {
-                  await context.read<AuthStore>().loginWithToken(authToken, user);
+                  await context
+                      .read<AuthStore>()
+                      .loginWithToken(authToken, user);
                 }
 
                 if (user != null && user['driver'] != null) {
                   final driver = user['driver'];
                   if (driver['onboarding_status'] != 'completed') {
-                    navigator.pushNamedAndRemoveUntil('/onboarding/profile', (route) => false);
+                    navigator.pushNamedAndRemoveUntil(
+                        '/onboarding/profile', (route) => false);
                     return;
                   }
                 }
-                navigator.pushNamedAndRemoveUntil('/dashboard', (route) => false);
+                navigator.pushNamedAndRemoveUntil(
+                    '/dashboard', (route) => false);
               } catch (e) {
                 if (mounted) setState(() => _error = e.toString());
               } finally {

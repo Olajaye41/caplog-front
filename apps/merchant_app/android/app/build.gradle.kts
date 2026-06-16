@@ -5,7 +5,18 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.google.gms.google-services")
+    id("com.google.gms.google-services") apply false
+}
+
+val googleServicesFiles = listOf(
+    file("google-services.json"),
+    file("src/debug/google-services.json"),
+    file("src/release/google-services.json"),
+)
+if (googleServicesFiles.any { it.exists() }) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("google-services.json not found; skipping Google Services Gradle plugin.")
 }
 
 val keystorePropertiesFile = rootProject.file("key.properties")
@@ -27,7 +38,7 @@ val googleMapsApiKey = localProperties.getProperty("GOOGLE_MAPS_API_KEY")
 android {
     namespace = "com.merchant.caplog"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.merchant.caplog"

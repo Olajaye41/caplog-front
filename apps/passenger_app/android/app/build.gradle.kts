@@ -5,7 +5,18 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.google.gms.google-services")
+    id("com.google.gms.google-services") apply false
+}
+
+val googleServicesFiles = listOf(
+    file("google-services.json"),
+    file("src/debug/google-services.json"),
+    file("src/release/google-services.json"),
+)
+if (googleServicesFiles.any { it.exists() }) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("google-services.json not found; skipping Google Services Gradle plugin.")
 }
 
 val keystorePropertiesFile = rootProject.file("key.properties")
@@ -31,7 +42,7 @@ android {
     compileSdk = 36
     compileSdkVersion(36)
 
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.passenger.caplog"
@@ -119,5 +130,3 @@ dependencies {
     implementation("org.slf4j:slf4j-simple:1.7.36")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
-
-

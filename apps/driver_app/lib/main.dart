@@ -9,6 +9,7 @@ import 'package:core/api_client.dart';
 import 'package:core/call_state.dart';
 import 'package:core/screens/contact_screens.dart';
 import 'package:core/screens/incoming_call_popup.dart';
+import 'package:core/services/ringtone_service.dart';
 import 'package:core/voice/voice_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -199,7 +200,10 @@ Future<void> _initMessaging() async {
 
   FirebaseMessaging.onMessageOpenedApp.listen(_handlePush);
   FirebaseMessaging.onMessage.listen((message) {
-    _showForegroundNotification(message);
+    final type = message.data['type']?.toString();
+    if (type != 'ride_offer' && type != 'incoming_call') {
+      _showForegroundNotification(message);
+    }
     _handlePush(message, userInitiated: false);
   });
 
@@ -400,6 +404,7 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final data = safeMap(message.data);
 
   if (data['type'] == 'incoming_call') {
+    RingtoneService.start();
     final notifier =
         _driverNavigatorKey.currentContext?.read<IncomingCallNotifier>();
     notifier?.handlePush(data);
@@ -408,6 +413,7 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   if (data['type'] == 'call_canceled' ||
       data['type'] == 'call_ended' ||
       data['type'] == 'call_declined') {
+    RingtoneService.stop();
     final notifier =
         _driverNavigatorKey.currentContext?.read<IncomingCallNotifier>();
     notifier?.dismiss();
@@ -417,6 +423,11 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   if (data['type'] == 'ride_offer' ||
       data['type'] == 'ride_cancelled' ||
       data['type'] == 'ride_accepted') {
+    if (data['type'] == 'ride_offer') {
+      RingtoneService.start();
+    } else {
+      RingtoneService.stop();
+    }
     final notifier =
         _driverNavigatorKey.currentContext?.read<IncomingOfferNotifier>();
     notifier?.handlePush(data);

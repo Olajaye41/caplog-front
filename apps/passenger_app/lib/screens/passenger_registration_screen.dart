@@ -1,6 +1,7 @@
 import 'package:core/api_client.dart';
 import 'package:core/config.dart';
 import 'package:core/api_exception.dart';
+import 'package:core/google_sign_in_config.dart';
 import 'package:core/logging/flutter_logger.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
@@ -41,11 +42,7 @@ class _PassengerRegistrationScreenState
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(
-    clientId: kIsWeb || Platform.isAndroid
-        ? '654935455660-uie9jjt5j5bh43sikue0ajlepbf0s8l8.apps.googleusercontent.com'
-        : null,
-  );
+  final GoogleSignIn _googleSignIn = createGoogleSignIn();
 
   @override
   void initState() {
@@ -76,7 +73,6 @@ class _PassengerRegistrationScreenState
     _confirmCtrl.dispose();
     super.dispose();
   }
-
 
   Future<void> _submit(String channel) async {
     if (!_formKey.currentState!.validate() || _loading) return;
@@ -208,7 +204,10 @@ class _PassengerRegistrationScreenState
                       const SizedBox(height: 24),
                       Text(
                         'Create Account',
-                        style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                        style: Theme.of(context)
+                            .textTheme
+                            .headlineMedium
+                            ?.copyWith(
                               fontWeight: FontWeight.w800,
                               color: AppTheme.text,
                             ),
@@ -431,7 +430,8 @@ class _PassengerRegistrationScreenState
                                   ),
                                   onPressed: () {
                                     setState(() {
-                                      _obscureConfirmPassword = !_obscureConfirmPassword;
+                                      _obscureConfirmPassword =
+                                          !_obscureConfirmPassword;
                                     });
                                   },
                                 ),
@@ -537,10 +537,12 @@ class _PassengerRegistrationScreenState
                               children: [
                                 const Text(
                                   'By creating an account, you agree to our ',
-                                  style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                                  style: TextStyle(
+                                      color: AppTheme.muted, fontSize: 12),
                                 ),
                                 GestureDetector(
-                                  onTap: () => Navigator.pushNamed(context, '/terms'),
+                                  onTap: () =>
+                                      Navigator.pushNamed(context, '/terms'),
                                   child: const Text(
                                     'Terms of Service',
                                     style: TextStyle(
@@ -553,10 +555,12 @@ class _PassengerRegistrationScreenState
                                 ),
                                 const Text(
                                   ' and ',
-                                  style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                                  style: TextStyle(
+                                      color: AppTheme.muted, fontSize: 12),
                                 ),
                                 GestureDetector(
-                                  onTap: () => Navigator.pushNamed(context, '/terms'),
+                                  onTap: () =>
+                                      Navigator.pushNamed(context, '/terms'),
                                   child: const Text(
                                     'Privacy Policy',
                                     style: TextStyle(
@@ -568,13 +572,15 @@ class _PassengerRegistrationScreenState
                                   ),
                                 ),
                               ],
-                            ),                            const SizedBox(height: 24),
+                            ),
+                            const SizedBox(height: 24),
                             // Divider
                             Row(
                               children: [
                                 const Expanded(child: Divider()),
                                 Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
                                   child: Text(
                                     'OR',
                                     style: TextStyle(
@@ -598,17 +604,22 @@ class _PassengerRegistrationScreenState
                                         'https://cdn1.iconfinder.com/data/icons/google-s-logo/150/Google_Icons-09-512.png',
                                         width: 24,
                                         height: 24,
-                                        errorBuilder: (context, error, stackTrace) => const Icon(Icons.g_mobiledata, size: 30),
+                                        errorBuilder:
+                                            (context, error, stackTrace) =>
+                                                const Icon(Icons.g_mobiledata,
+                                                    size: 30),
                                       ),
                                       label: 'Google',
                                       onTap: () => _handleSocialLogin('google'),
                                     ),
                                   ),
                                 if (kIsWeb || Platform.isIOS) ...[
-                                  if (kIsWeb || Platform.isAndroid) const SizedBox(width: 16),
+                                  if (kIsWeb || Platform.isAndroid)
+                                    const SizedBox(width: 16),
                                   Expanded(
                                     child: _buildSocialButton(
-                                      icon: const Icon(Icons.apple, size: 28, color: Colors.black),
+                                      icon: const Icon(Icons.apple,
+                                          size: 28, color: Colors.black),
                                       label: 'Apple',
                                       onTap: () => _handleSocialLogin('apple'),
                                     ),
@@ -636,7 +647,8 @@ class _PassengerRegistrationScreenState
                                       '/login',
                                     ),
                             style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
                             ),
                             child: const Text(
                               'Sign in',
@@ -711,7 +723,8 @@ class _PassengerRegistrationScreenState
         return;
       }
 
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+      final GoogleSignInAuthentication googleAuth =
+          await googleUser.authentication;
       final String? idToken = googleAuth.idToken;
 
       if (idToken == null) {
@@ -761,7 +774,8 @@ class _PassengerRegistrationScreenState
     }
   }
 
-  void _showPhoneInputDialog(String provider, String token, String? email, String? name) {
+  void _showPhoneInputDialog(
+      String provider, String token, String? email, String? name) {
     final phoneCtrl = TextEditingController();
     showDialog(
       context: context,
@@ -779,7 +793,8 @@ class _PassengerRegistrationScreenState
               ),
               Text(
                 name ?? email ?? '',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
               if (name != null && email != null)
                 Text(
@@ -788,7 +803,8 @@ class _PassengerRegistrationScreenState
                 ),
               const Divider(height: 24),
             ],
-            const Text('Please provide your phone number to complete registration.'),
+            const Text(
+                'Please provide your phone number to complete registration.'),
             const SizedBox(height: 16),
             TextField(
               controller: phoneCtrl,
@@ -809,7 +825,7 @@ class _PassengerRegistrationScreenState
             onPressed: () async {
               if (phoneCtrl.text.trim().isEmpty) return;
               Navigator.pop(context);
-              
+
               setState(() => _loading = true);
               try {
                 final api = ApiClient(baseUrl: apiBase);
@@ -825,9 +841,12 @@ class _PassengerRegistrationScreenState
                 final user = response['user'];
                 final authToken = response['token'];
                 if (authToken != null && user != null) {
-                  await context.read<AuthStore>().loginWithToken(authToken, user);
+                  await context
+                      .read<AuthStore>()
+                      .loginWithToken(authToken, user);
                 }
-                Navigator.of(context).pushNamedAndRemoveUntil('/home', (route) => false);
+                Navigator.of(context)
+                    .pushNamedAndRemoveUntil('/home', (route) => false);
               } catch (e) {
                 setState(() => _error = e.toString());
               } finally {
