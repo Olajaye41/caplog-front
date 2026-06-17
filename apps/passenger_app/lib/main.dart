@@ -30,7 +30,7 @@ final GlobalKey<NavigatorState> _passengerNavigatorKey =
 
 const _defaultNotificationChannelId = 'default_channel';
 const _incomingCallNotificationChannelId = 'incoming_call_channel';
-const _incomingCallNotificationSound = 'incoming_call';
+const _incomingCallNotificationSound = 'marimba_ringtone';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -381,7 +381,7 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
-      sound: isIncomingCall ? 'incoming_call.wav' : null,
+      sound: isIncomingCall ? 'marimba_ringtone.mp3' : null,
     ),
   );
 }

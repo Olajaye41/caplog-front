@@ -122,12 +122,14 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
 
   void _handleRideUpdate(Map<String, dynamic> ride) {
     final status = ride['status']?.toString();
-    if (status == 'no_drivers') {
+    if (status == 'no_drivers' || (status == 'cancelled' && !_cancellingRide)) {
       _ridePoller?.stop();
       final deliveryType = ride['delivery_type']?.toString();
-      final message = deliveryType == 'instant'
-          ? 'No riders are available for instant delivery right now.'
-          : 'No riders are available right now.';
+      final message = status == 'no_drivers' 
+          ? (deliveryType == 'instant'
+              ? 'No riders are available for instant delivery right now.'
+              : 'No riders are available right now.')
+          : 'No riders were able to accept your request at this time.';
       setState(() {
         _ride = null;
         _rideStatus = null;

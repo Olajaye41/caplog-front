@@ -218,7 +218,7 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
                 const SizedBox(height: 16),
                 const Center(
                   child: Text(
-                    'Caplog Driver v1.0.0',
+                    'Caplog Driver v1.1.5',
                     style: TextStyle(color: AppTheme.muted, fontSize: 13, fontWeight: FontWeight.w500),
                   ),
                 ),

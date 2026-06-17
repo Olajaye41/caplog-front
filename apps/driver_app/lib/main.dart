@@ -34,9 +34,9 @@ String? _initialLocalNotificationPayload;
 
 const _defaultNotificationChannelId = 'default_channel';
 const _rideRequestNotificationChannelId = 'ride_request_channel';
-const _rideRequestNotificationSound = 'ride_request';
+const _rideRequestNotificationSound = 'marimba_ringtone';
 const _incomingCallNotificationChannelId = 'incoming_call_channel';
-const _incomingCallNotificationSound = 'incoming_call';
+const _incomingCallNotificationSound = 'marimba_ringtone';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -503,9 +503,9 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
       presentBadge: true,
       presentSound: true,
       sound: isIncomingCall
-          ? 'incoming_call.wav'
+          ? 'marimba_ringtone.mp3'
           : isRideOffer
-              ? 'ride_request.wav'
+              ? 'marimba_ringtone.mp3'
               : null,
     ),
   );
