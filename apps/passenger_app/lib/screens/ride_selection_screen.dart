@@ -36,6 +36,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
   Map<String, dynamic>? _ride;
   bool _driverAccepted = false;
   String? _rideStatus;
+  Map<String, dynamic>? _matchingContext;
   bool _requestingRide = false;
   String? _requestingOptionId;
   String? _requestError;
@@ -83,6 +84,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
     _selected = parsed.options.isNotEmpty ? parsed.options.first : null;
     _ride = parsed.ride;
     _rideStatus = (_ride?['status'] ?? '').toString();
+    _matchingContext = _mapFrom(_ride?['matching']);
     _driverAccepted = _isAcceptedStatus(_rideStatus);
     if (_driverAccepted && _ride != null) {
       _navigateToLiveTracking();
@@ -112,7 +114,10 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       onData: (payload) {
         final rideData = _mapFrom(payload['ride']);
         if (rideData != null) {
-          _handleRideUpdate(rideData);
+          _handleRideUpdate(
+            rideData,
+            matching: _mapFrom(payload['matching']),
+          );
         }
       },
     );
@@ -120,33 +125,60 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
     poller.start(runImmediately: true);
   }
 
-  void _handleRideUpdate(Map<String, dynamic> ride) {
+  void _handleRideUpdate(
+    Map<String, dynamic> ride, {
+    Map<String, dynamic>? matching,
+  }) {
     final status = ride['status']?.toString();
-    if (status == 'no_drivers' || (status == 'cancelled' && !_cancellingRide)) {
+    if (status == 'no_drivers') {
       _ridePoller?.stop();
       final deliveryType = ride['delivery_type']?.toString();
-      final message = status == 'no_drivers' 
+      final message = status == 'no_drivers'
           ? (deliveryType == 'instant'
               ? 'No riders are available for instant delivery right now.'
               : 'No riders are available right now.')
-          : 'No riders were able to accept your request at this time.';
+          : 'Request sent to admin.';
       setState(() {
-        _ride = null;
-        _rideStatus = null;
+        _ride = ride;
+        _rideStatus = status;
+        _matchingContext = matching ?? _mapFrom(ride['matching']);
         _driverAccepted = false;
         _requestError = message;
       });
-      unawaited(_showNoDriverDialog(
-        title: 'No riders available',
-        message: message,
-        primaryLabel: 'OK',
-      ));
+      if (status == 'no_drivers') {
+        unawaited(_showNoDriverDialog(
+          title: 'No riders available',
+          message: message,
+          primaryLabel: 'OK',
+        ));
+      }
       return;
     }
+
+    if (status == 'cancelled' || status == 'canceled') {
+      _ridePoller?.stop();
+      if (!mounted) return;
+      setState(() {
+        _ride = null;
+        _rideStatus = null;
+        _matchingContext = null;
+        _driverAccepted = false;
+        _rideRequestSent = false;
+        _requestError = null;
+      });
+      if (!_cancellingRide) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ride request cancelled.')),
+        );
+      }
+      return;
+    }
+
     final accepted = _isAcceptedStatus(status);
     setState(() {
       _ride = ride;
       _rideStatus = status;
+      _matchingContext = matching ?? _mapFrom(ride['matching']);
       _driverAccepted = accepted;
     });
     if (accepted) {
@@ -166,6 +198,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       'on_trip',
       'enroute_dropoff',
       'ride_in_progress',
+      'awaiting_confirmation',
       'completed',
     };
     return status != null && acceptedStates.contains(status);
@@ -276,9 +309,14 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       }
       if (ride != null) {
         final status = ride['status']?.toString();
+        final responseMap = res is Map ? res : null;
+        final matchingPayload =
+            responseMap != null ? responseMap['matching'] : null;
+        final rideMatching = _mapFrom(ride['matching']);
         setState(() {
           _ride = ride;
           _rideStatus = status;
+          _matchingContext = _mapFrom(matchingPayload) ?? rideMatching;
           _driverAccepted = _isAcceptedStatus(_rideStatus);
         });
         _startRideWatcher();
@@ -459,9 +497,14 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       final ride = _mapFrom(res['ride']);
       if (ride != null) {
         final status = ride['status']?.toString();
+        final responseMap = res is Map ? res : null;
+        final matchingPayload =
+            responseMap != null ? responseMap['matching'] : null;
+        final rideMatching = _mapFrom(ride['matching']);
         setState(() {
           _ride = ride;
           _rideStatus = status;
+          _matchingContext = _mapFrom(matchingPayload) ?? rideMatching;
           _driverAccepted = _isAcceptedStatus(_rideStatus);
         });
         _merchantOrderPoller?.stop();
@@ -601,18 +644,24 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       setState(() {
         _ride = null;
         _rideStatus = null;
+        _matchingContext = null;
         _driverAccepted = false;
+        _rideRequestSent = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Request cancelled.')),
       );
     } catch (err, stackTrace) {
+      final rideAlreadyCleared =
+          _ride == null && _rideStatus == null && !_rideRequestSent;
+      if (!mounted || rideAlreadyCleared) {
+        return;
+      }
       developer.log(
         'Failed to cancel ride request',
         error: err,
         stackTrace: stackTrace,
       );
-      if (!mounted) return;
       setState(() {
         _requestError = 'Unable to cancel request: $err';
       });
@@ -684,18 +733,14 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       final hasRide = _ride != null;
       final waitingOnDriver = hasRide && !_driverAccepted;
       return _MapStatusInfo(
-        status: !hasRide
-            ? 'Choose a ride'
-            : (_driverAccepted ? 'Rider en route.' : 'Rider matching'),
+        status: !hasRide ? 'Choose a ride' : _statusTitleForRide(),
         eta: !hasRide
             ? (_selected?.arrivalLabel ??
                 '${data.distanceKm?.toStringAsFixed(1) ?? '--'} km')
             : (waitingOnDriver ? 'ETA 3-5 min' : 'ETA 2 min'),
         subtitle: !hasRide
             ? 'Tap an option to start delivery.'
-            : (_driverAccepted
-                ? 'Rider en route. Tracking live.'
-                : 'Matching with nearby riders...'),
+            : _statusSubtitleForRide(),
         waiting: !hasRide || waitingOnDriver,
       );
     }
@@ -888,7 +933,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
                           waiting: !_driverAccepted,
                           message: _driverAccepted
                               ? 'Rider en route. Tracking live.'
-                              : 'Request sent. Rider matching in progress.',
+                              : _statusSubtitleForRide(),
                         ),
                       if (waitingOnDriver && !isMerchantFlow) ...[
                         const SizedBox(height: 8),
@@ -897,8 +942,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
                       if (_ride != null && _rideRequestSent && !_driverAccepted)
                         _WaitingBanner(
                           waiting: true,
-                          message:
-                              'Request sent. Matching you with a nearby rider...',
+                          message: _statusSubtitleForRide(),
                         ),
 
                       const SizedBox(height: 12),
@@ -1051,6 +1095,84 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
         _navigatedToTracking = false;
       });
     });
+  }
+
+  String? _matchingDriverName(Map<String, dynamic>? source) {
+    if (source == null) return null;
+    final directName = _readString(source['name']) ??
+        _readString(source['driver_name']) ??
+        _readString(source['full_name']) ??
+        _readString(source['display_name']);
+    if (directName != null && directName.trim().isNotEmpty) {
+      return directName.trim();
+    }
+    final profile = _mapFrom(source['profile']);
+    final profileName = _readString(profile?['full_name']) ??
+        _readString(profile?['name']) ??
+        _readString(profile?['display_name']);
+    if (profileName != null && profileName.trim().isNotEmpty) {
+      return profileName.trim();
+    }
+    return null;
+  }
+
+  String _statusTitleForRide() {
+    if (_driverAccepted) {
+      return 'Rider en route.';
+    }
+
+    final matching = _matchingContext ?? _mapFrom(_ride?['matching']);
+    final state = matching?['state']?.toString() ??
+        matching?['phase']?.toString() ??
+        matching?['status']?.toString();
+    final message = matching?['message']?.toString();
+    if (message != null && message.trim().isNotEmpty) {
+      return message.trim();
+    }
+
+    if (state == 'admin_sent' || state == 'request_sent_to_admin') {
+      return 'Request sent to admin.';
+    }
+    if (state == 'busy' || state == 'matching_another') {
+      final name = _matchingDriverName(matching) ?? 'Rider';
+      return '$name currently busy, matching you with another rider.';
+    }
+    if (state == 'notified' || state == 'awaiting_response') {
+      final name = _matchingDriverName(matching) ?? 'Rider';
+      return '$name has been notified. Awaiting response.';
+    }
+
+    return _rideStatus == 'cancelled'
+        ? 'Request sent to admin.'
+        : 'Request sent. Rider matching in progress.';
+  }
+
+  String _statusSubtitleForRide() {
+    if (_driverAccepted) {
+      return 'Rider en route. Tracking live.';
+    }
+
+    final matching = _matchingContext ?? _mapFrom(_ride?['matching']);
+    final state = matching?['state']?.toString() ??
+        matching?['phase']?.toString() ??
+        matching?['status']?.toString();
+    final message = matching?['message']?.toString();
+    if (message != null && message.trim().isNotEmpty) {
+      return message.trim();
+    }
+
+    if (state == 'admin_sent' || state == 'request_sent_to_admin') {
+      return 'We could not find an available rider, so the request has been sent to admin.';
+    }
+    if (state == 'busy' || state == 'matching_another') {
+      return 'Matching you with another rider now.';
+    }
+    if (state == 'notified' || state == 'awaiting_response') {
+      final name = _matchingDriverName(matching) ?? 'The rider';
+      return '$name has been notified. Awaiting response.';
+    }
+
+    return 'Matching with nearby riders...';
   }
 }
 

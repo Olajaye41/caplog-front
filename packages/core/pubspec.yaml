@@ -13,6 +13,7 @@ dependencies:
   provider: ^6.0.5
   flutter_svg: ^2.0.9
   flutter_dotenv: ^6.0.1
+  audioplayers: ^6.1.0
   pusher_channels_flutter: ^2.2.1
   geolocator: ^14.0.2
   shared_preferences: ^2.2.3
@@ -38,6 +39,7 @@ flutter:
   assets:
     - assets/images/bg-v1-16x9q.png
     - assets/images/Brand-pattern2-16x9.png
+    - assets/audio/marimba_ringtone.mp3
 
   # example:
   # fonts:

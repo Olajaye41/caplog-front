@@ -124,7 +124,7 @@ class PassengerMenuScreen extends StatelessWidget {
                 const SizedBox(height: 16),
                 const Center(
                   child: Text(
-                    'Caplog v1.0.0',
+                    'Caplog v1.1.6',
                     style: TextStyle(color: AppTheme.muted, fontSize: 13, fontWeight: FontWeight.w500),
                   ),
                 ),

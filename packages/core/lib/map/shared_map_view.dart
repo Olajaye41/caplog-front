@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../config.dart';
 
 class SharedMapView extends StatefulWidget {
   const SharedMapView({
@@ -26,6 +27,43 @@ class SharedMapView extends StatefulWidget {
 class _SharedMapViewState extends State<SharedMapView> {
   @override
   Widget build(BuildContext context) {
+    if (CoreConfig.googleMapsApiKey.isEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          height: 240,
+          color: const Color(0xFFF8FAFC),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(20),
+          child: const Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.map_outlined, size: 40, color: Color(0xFF94A3B8)),
+              SizedBox(height: 12),
+              Text(
+                'Google Maps API key is missing.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF334155),
+                ),
+              ),
+              SizedBox(height: 6),
+              Text(
+                'Set GOOGLE_MAPS_API_KEY in local.properties, environment variables, or your web env.js.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF64748B),
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: SizedBox(

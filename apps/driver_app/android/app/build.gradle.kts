@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.util.regex.Pattern
 
 plugins {
     id("com.android.application")
@@ -33,8 +34,24 @@ if (localPropertiesFile.exists()) {
 
 val flutterVersionCode = localProperties.getProperty("flutter.versionCode")?.toInt() ?: 1
 val flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "1.0.0"
+fun loadEnvValue(name: String): String? {
+    val envFile = rootProject.file("../.env")
+    if (!envFile.exists()) return null
+    val pattern = Pattern.compile("^${Pattern.quote(name)}\\s*=\\s*(.*)$")
+    for (rawLine in envFile.readLines()) {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) continue
+        val match = pattern.matcher(line)
+        if (match.matches()) {
+            return match.group(1).trim().trim('"')
+        }
+    }
+    return null
+}
+
 val googleMapsApiKey = localProperties.getProperty("GOOGLE_MAPS_API_KEY")
     ?: System.getenv("GOOGLE_MAPS_API_KEY")
+    ?: loadEnvValue("GOOGLE_MAPS_API_KEY")
     ?: ""
 
 android {
