@@ -350,7 +350,7 @@
             <div class="badge-soft">Public tracking</div>
             <h1 class="headline display-5 fw-bold mt-4 mb-3">See where your delivery is, without asking support.</h1>
             <p class="copy fs-5 mb-4">
-              Search by tracking number, inspect the same package details used in the admin package page,
+              Search by tracking number to view the public recipient, status, package, customer, delivery rider,
               and watch the rider location update on the map when the driver app reports a new point.
             </p>
 
@@ -523,26 +523,6 @@
       return fallback;
     }
 
-    function formatMillis(value) {
-      if (!value || Array.isArray(value)) {
-        return '-';
-      }
-
-      const raw = String(value).trim();
-      if (!raw) {
-        return '-';
-      }
-
-      if (/^\d{12,}$/.test(raw)) {
-        const date = new Date(Number(raw));
-        if (!Number.isNaN(date.getTime())) {
-          return date.toLocaleString();
-        }
-      }
-
-      return raw;
-    }
-
     function setAlert(type, message) {
       alertHost.innerHTML = `
         <div class="alert alert-${type} border-0 rounded-4 shadow-sm">
@@ -583,38 +563,6 @@
         }
       });
       window.history.replaceState({}, '', url.toString());
-    }
-
-    function getPayloadSections(payload) {
-      const sections = payload.sections || {};
-      const order = sections['Order Details']?.data || sections['Order Details'] || sections['Waybill Info']?.data || sections['Waybill Info'] || {};
-      const packageData = sections['Selected Package']?.data || sections['Selected Package'] || {};
-      const scanRecords = sections['Scan Records']?.data || sections['Scan Records'] || [];
-      const scanRows = Array.isArray(scanRecords)
-        ? scanRecords
-        : (scanRecords.list || scanRecords.records || scanRecords.data || []);
-      const comments = Array.isArray(order?.Comments) ? order.Comments : [];
-
-      return { sections, order, packageData, scanRows, comments };
-    }
-
-    function timelineFor(provider, order) {
-      if (provider === 'speedaf') {
-        return {
-          Created: formatMillis(order.createTime),
-          Arrived: formatMillis(order.arrivalTime),
-          'Delivery started': formatMillis(order.deliveryTime),
-          Signed: formatMillis(order.signTime),
-        };
-      }
-
-      return {
-        Ordered: displayValue(order.OrderDate || order.OrderedAt, null),
-        Assigned: displayValue(order.AssignedAt, null),
-        'Pickup arrival': displayValue(order.RiderArrivedPickupAt, null),
-        'Delivery arrival': displayValue(order.RiderArrivedDeliveryAt, null),
-        Delivered: displayValue(order.DeliveredAt, null),
-      };
     }
 
     function renderMap(locationUrl, initialLocation, rider) {
@@ -711,7 +659,9 @@
         }
 
         try {
-          const response = await fetch(locationUrl + '&ts=' + Date.now(), {
+          const url = new URL(locationUrl, window.location.href);
+          url.searchParams.set('ts', Date.now().toString());
+          const response = await fetch(url.toString(), {
             cache: 'no-store',
             headers: { Accept: 'application/json' },
           });
@@ -722,11 +672,8 @@
           }
 
           const payload = await response.json();
-          updateMarker(payload.location || null);
-          setRiderStatus(Boolean(payload.online));
-          if (payload.rider && payload.rider.last_updated && lastUpdatedEl && !payload.location) {
-            lastUpdatedEl.textContent = payload.rider.last_updated;
-          }
+          updateMarker(payload.driver_live_location || null);
+          setRiderStatus(Boolean(payload.delivery_rider?.online));
         } catch (error) {
           setStatus('Waiting for connection...');
         }
@@ -748,107 +695,36 @@
     }
 
     function renderResult(payload, requestParams) {
-      const summary = payload.summary || {};
-      const { sections, order, packageData, scanRows, comments } = getPayloadSections(payload);
-      const rider = payload.rider || {};
-      const timeline = timelineFor(requestParams.provider, order);
-      const hasMap = Boolean(rider.matched);
-      const locationUrl = payload.locationUrl ? new URL(payload.locationUrl, API_BASE).toString() : null;
-      const mapMarkup = hasMap
-        ? `
-          <div class="card-glass p-0 mb-4 overflow-hidden">
-            <div class="p-4 panel-heading d-flex flex-wrap align-items-center justify-content-between gap-3">
-              <div>
-                <h2 class="h4 fw-bold mb-1">Live route</h2>
-                <div id="statusText" class="muted">Waiting for rider location.</div>
-              </div>
-              <span id="riderStatus" class="badge rounded-pill ${rider.online ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${rider.online ? 'Online' : 'Offline'}</span>
-            </div>
-            <div id="riderMap" class="result-map"></div>
-          </div>
-        `
-        : `
-          <div class="card-glass p-4 mb-4">
-            <h2 class="h4 fw-bold mb-2">Live route</h2>
-            <p class="muted mb-0">We could not match this package to a rider account yet, so a live map cannot be shown.</p>
-          </div>
-        `;
-
-      const timelineCards = Object.entries(timeline)
-        .filter(([, value]) => value && value !== '-')
-        .map(([label, value]) => `
+      const recipient = payload.recipient || {};
+      const packageInfo = payload.package || {};
+      const deliveryRider = payload.delivery_rider || {};
+      const driverLiveLocation = payload.driver_live_location || null;
+      const timelineItems = Array.isArray(payload.timeline)
+        ? payload.timeline
+        : Object.entries(payload.timeline || {}).map(([label, value]) => ({ label, value }));
+      const locationQuery = new URLSearchParams();
+      if (requestParams.board) locationQuery.set('board', requestParams.board);
+      if (requestParams.package_id) locationQuery.set('package_id', requestParams.package_id);
+      if (requestParams.date_from) locationQuery.set('date_from', requestParams.date_from);
+      if (requestParams.date_to) locationQuery.set('date_to', requestParams.date_to);
+      const locationUrl = `${API_BASE}/tracking/${encodeURIComponent(requestParams.provider)}/${encodeURIComponent(requestParams.tracking)}/location${locationQuery.toString() ? `?${locationQuery.toString()}` : ''}`;
+      const providerLabel = providers[requestParams.provider] || requestParams.provider;
+      const boardLabel = requestParams.board || 'Auto detect';
+      const recipientName = typeof recipient === 'string' ? recipient : recipient.name;
+      const packageDescription = typeof packageInfo === 'string' ? packageInfo : packageInfo.description;
+      const riderName = typeof deliveryRider === 'string' ? deliveryRider : deliveryRider.name;
+      const riderOnline = Boolean(deliveryRider && typeof deliveryRider === 'object' && deliveryRider.online);
+      const timelineCards = timelineItems
+        .filter((item) => item && item.label && item.value && item.value !== '-')
+        .map((item) => `
           <div class="col-sm-6 col-lg-3">
             <div class="feature-card h-100 p-3">
-              <div class="feature-label">${escapeHtml(label)}</div>
-              <div class="feature-value">${escapeHtml(value)}</div>
+              <div class="feature-label">${escapeHtml(item.label)}</div>
+              <div class="feature-value">${escapeHtml(item.value)}</div>
             </div>
           </div>
         `)
         .join('');
-
-      const scanTable = Array.isArray(scanRows) && scanRows.length
-        ? `
-          <div class="card-glass p-0 mb-4 overflow-hidden">
-            <div class="p-4 panel-heading">
-              <h2 class="h4 fw-bold mb-1">Scan activity</h2>
-              <div class="muted">Recent provider scans from the package API.</div>
-            </div>
-            <div class="table-responsive">
-              <table class="table table-hover align-middle mb-0 table-darkish">
-                <thead>
-                  <tr>
-                    <th class="ps-4">Time</th>
-                    <th>Site</th>
-                    <th>Action</th>
-                    <th class="pe-4">Operator</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${scanRows.map((scan) => `
-                    <tr>
-                      <td class="ps-4 text-info-emphasis small">${escapeHtml(formatMillis(scan.operationTime || scan.scanTime || scan.createTime))}</td>
-                      <td>${escapeHtml(displayValue(scan.operationSiteName || scan.siteName || scan.scanSiteName))}</td>
-                      <td>${escapeHtml(displayValue(scan.operationTypeName || scan.scanTypeName || scan.actionName || scan.remark))}</td>
-                      <td class="pe-4">${escapeHtml(displayValue(scan.operatorName || scan.createByName))}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        `
-        : '';
-
-      const commentsTable = Array.isArray(comments) && comments.length
-        ? `
-          <div class="card-glass p-0 mb-4 overflow-hidden">
-            <div class="p-4 panel-heading">
-              <h2 class="h4 fw-bold mb-1">Comments</h2>
-              <div class="muted">Notes returned by the Dellyman order details response.</div>
-            </div>
-            <div class="table-responsive">
-              <table class="table table-hover align-middle mb-0 table-darkish">
-                <thead>
-                  <tr>
-                    <th class="ps-4">Date</th>
-                    <th>By</th>
-                    <th class="pe-4">Comment</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${comments.map((comment) => `
-                    <tr>
-                      <td class="ps-4 text-info-emphasis small">${escapeHtml(displayValue(comment.CreatedAt))}</td>
-                      <td>${escapeHtml(displayValue(comment.CommentedBy))}</td>
-                      <td class="pe-4">${escapeHtml(displayValue(comment.Comment))}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        `
-        : '';
 
       resultHost.classList.remove('d-none');
       resultHost.innerHTML = `
@@ -856,107 +732,70 @@
           <div class="row g-4 align-items-start">
             <div class="col-lg-8">
               <div class="badge-soft">Tracking result</div>
-              <h2 class="headline display-6 fw-bold mt-3 mb-2">${escapeHtml(displayValue(summary.Tracking, requestParams.tracking))}</h2>
+              <h2 class="headline display-6 fw-bold mt-3 mb-2">${escapeHtml(displayValue(requestParams.tracking))}</h2>
               <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">${escapeHtml(payload.providerLabel || providers[requestParams.provider] || requestParams.provider)} / ${escapeHtml(payload.boardLabel || requestParams.board || 'Auto detect')}</span>
-                <span class="badge rounded-pill ${rider.matched ? 'text-bg-info' : 'text-bg-secondary'} px-3 py-2">${rider.matched ? 'Rider linked' : 'Rider not linked yet'}</span>
-                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">Status: ${escapeHtml(displayValue(summary.Status, 'Unknown'))}</span>
+                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">${escapeHtml(providerLabel)} / ${escapeHtml(boardLabel)}</span>
+                <span class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Online' : 'Offline'}</span>
+                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">Status: ${escapeHtml(displayValue(payload.status, 'Unknown'))}</span>
               </div>
               <p class="copy mb-0">
-                This page loads the same provider data as the admin package details and resolves the rider against the driver database so live location can be displayed when available.
+                This page shows the public shipment details allowed by the API, plus the rider live location when available.
               </p>
             </div>
             <div class="col-lg-4">
               <div class="card-glass p-4 h-100">
-                <div class="muted small text-uppercase fw-semibold">Current rider</div>
-                <div class="h4 fw-bold mb-1">${escapeHtml(displayValue(rider.display_name || rider.name, payload.riderName || 'Unlinked rider'))}</div>
-                <div class="muted">${escapeHtml(displayValue(rider.phone, 'No phone on file'))}</div>
+                <div class="muted small text-uppercase fw-semibold">Delivery rider</div>
+                <div class="h4 fw-bold mb-1">${escapeHtml(displayValue(riderName, 'Unlinked rider'))}</div>
+                <div class="muted">Public rider profile</div>
                 <div class="divider my-3"></div>
-                <div class="row g-3">
-                  <div class="col-6">
-                    <div class="feature-card p-3">
-                      <div class="feature-label">City</div>
-                      <div class="feature-value">${escapeHtml(displayValue(rider.city))}</div>
-                    </div>
-                  </div>
-                  <div class="col-6">
-                    <div class="feature-card p-3">
-                      <div class="feature-label">Online</div>
-                      <div class="feature-value">${rider.online ? 'Yes' : 'No'}</div>
-                    </div>
-                  </div>
-                </div>
-                <div class="muted small mt-3">Last update</div>
-                <div id="lastUpdated" class="fw-semibold">${escapeHtml(displayValue(payload.location?.t || rider.last_updated, 'n/a'))}</div>
+                <div class="muted small">Last update</div>
+                <div id="lastUpdated" class="fw-semibold">${escapeHtml(displayValue(driverLiveLocation?.t, 'n/a'))}</div>
               </div>
             </div>
           </div>
         </div>
-
-        ${payload.error ? `
-          <div class="alert alert-warning border-0 rounded-4 mb-4">
-            <strong class="d-block mb-1">We could not fully load every package section.</strong>
-            <span>${escapeHtml(payload.error)}</span>
-          </div>
-        ` : ''}
 
         <div class="row g-4">
           <div class="col-xl-7">
             <div class="card-glass p-4 mb-4">
               <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>
-                  <h3 class="h4 fw-bold mb-1">Package summary</h3>
-                  <div class="muted">The public view mirrors the admin package data before adding rider location.</div>
+                  <h3 class="h4 fw-bold mb-1">Public package details</h3>
+                  <div class="muted">Only the allowed fields are shown here.</div>
                 </div>
-                <span class="badge-soft">${escapeHtml(payload.providerLabel || providers[requestParams.provider] || requestParams.provider)}</span>
+                <span class="badge-soft">${escapeHtml(providerLabel)}</span>
               </div>
 
               <div class="row g-3">
                 <div class="col-md-6">
                   <div class="feature-card h-100">
                     <div class="feature-label">Recipient</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary['Recipient Name']))}</div>
-                    <div class="feature-note">${escapeHtml(displayValue(summary['Recipient Phone']))}</div>
+                    <div class="feature-value">${escapeHtml(displayValue(recipientName))}</div>
                   </div>
                 </div>
                 <div class="col-md-6">
                   <div class="feature-card h-100">
                     <div class="feature-label">Customer</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary.Customer))}</div>
-                  </div>
-                </div>
-                <div class="col-md-6">
-                  <div class="feature-card h-100">
-                    <div class="feature-label">Delivery rider</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary['Delivery Rider'], rider.display_name || rider.name || payload.riderName || '-'))}</div>
+                    <div class="feature-value">${escapeHtml(displayValue(payload.customer))}</div>
                   </div>
                 </div>
                 <div class="col-md-6">
                   <div class="feature-card h-100">
                     <div class="feature-label">Status</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary.Status, 'Unknown'))}</div>
+                    <div class="feature-value">${escapeHtml(displayValue(payload.status, 'Unknown'))}</div>
                   </div>
                 </div>
                 <div class="col-md-6">
                   <div class="feature-card h-100">
-                    <div class="feature-label">Pickup</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary.Pickup, displayValue(order.waybillSender?.senderAddress, '-')))}</div>
-                  </div>
-                </div>
-                <div class="col-md-6">
-                  <div class="feature-card h-100">
-                    <div class="feature-label">Delivery</div>
-                    <div class="feature-value">${escapeHtml(displayValue(summary.Delivery, displayValue(order.waybillReceiver?.receiverAddress, '-')))}</div>
+                    <div class="feature-label">Delivery rider</div>
+                    <div class="feature-value">${escapeHtml(displayValue(riderName, 'Unlinked rider'))}</div>
+                    <div class="feature-note">${riderOnline ? 'Online' : 'Offline'}</div>
                   </div>
                 </div>
                 <div class="col-12">
                   <div class="feature-card h-100">
                     <div class="feature-label">Package</div>
-                    <div class="feature-value">${escapeHtml(displayValue(packageData.PackageDescription || order.goodsName))}</div>
-                    <div class="feature-note">
-                      Weight: ${escapeHtml(displayValue(packageData.PackageWeight || order.actualWeight || order.forecastWeight))}
-                      &middot; Pieces: ${escapeHtml(displayValue(order.packageNumber || order.NumOfPackages))}
-                    </div>
+                    <div class="feature-value">${escapeHtml(displayValue(packageDescription, '-'))}</div>
                   </div>
                 </div>
               </div>
@@ -966,37 +805,33 @@
               <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>
                   <h3 class="h4 fw-bold mb-1">Timeline</h3>
-                  <div class="muted">Milestones derived from the provider payload.</div>
+                  <div class="muted">Milestones returned by the public tracking API.</div>
                 </div>
               </div>
               <div class="row g-3">
-                ${timelineCards}
-              </div>
-            </div>
-
-            ${scanTable}
-            ${commentsTable}
-
-            <div class="card-glass p-0 mb-4 overflow-hidden">
-              <div class="p-4 panel-heading d-flex align-items-center justify-content-between gap-3">
-                <div>
-                  <h3 class="h4 fw-bold mb-1">Provider payload</h3>
-                  <div class="muted">Raw package data and derived summary values.</div>
-                </div>
-                <button class="btn btn-sm btn-light" type="button" data-bs-toggle="collapse" data-bs-target="#rawPayload" aria-expanded="false">
-                  Toggle raw data
-                </button>
-              </div>
-              <div class="collapse" id="rawPayload">
-                <div class="p-4">
-                  <div class="data-tree">${escapeHtml(JSON.stringify(payload, null, 2))}</div>
-                </div>
+                ${timelineCards || `
+                  <div class="col-12">
+                    <div class="feature-card h-100 p-3">
+                      <div class="feature-value">No timeline is available yet.</div>
+                    </div>
+                  </div>
+                `}
               </div>
             </div>
           </div>
 
           <div class="col-xl-5">
-            ${mapMarkup}
+            <div class="card-glass p-0 mb-4 overflow-hidden">
+              <div class="p-4 panel-heading d-flex flex-wrap align-items-center justify-content-between gap-3">
+                <div>
+                  <h2 class="h4 fw-bold mb-1">Live route</h2>
+                  <div id="statusText" class="muted">Waiting for rider location.</div>
+                </div>
+                <span id="riderStatus" class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Online' : 'Offline'}</span>
+              </div>
+              <div id="riderMap" class="result-map"></div>
+            </div>
+
             <div class="card-glass p-4 mb-4">
               <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
                 <div>
@@ -1040,9 +875,7 @@
         }, { once: true });
       }
 
-      if (hasMap) {
-        renderMap(locationUrl, payload.location || null, rider);
-      }
+      renderMap(locationUrl, driverLiveLocation, deliveryRider);
     }
 
     async function loadTracking(params) {
@@ -1067,7 +900,7 @@
             <div class="spinner-border text-success" role="status" aria-hidden="true"></div>
             <div>
               <div class="fw-bold">Loading tracking details...</div>
-              <div class="muted small">Fetching package data and rider location from the backend.</div>
+              <div class="muted small">Fetching public tracking details and rider location from the backend.</div>
             </div>
           </div>
         </div>
