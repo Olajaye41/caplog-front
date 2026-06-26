@@ -1,0 +1,1148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Track your Caplog delivery and follow the rider live on the map." />
+  <meta name="theme-color" content="#07111d" />
+  <title>Track Package | Caplog Deliveries</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #07111d;
+      --bg-2: #0a1c2f;
+      --panel: rgba(10, 17, 29, 0.74);
+      --panel-strong: rgba(12, 22, 37, 0.94);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e8eef6;
+      --muted: #9fb0c6;
+      --accent: #22c55e;
+      --accent-soft: rgba(34, 197, 94, 0.18);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --radius: 28px;
+    }
+
+    html, body {
+      min-height: 100%;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at top left, rgba(56, 189, 248, 0.18), transparent 30%),
+        radial-gradient(circle at 85% 10%, rgba(34, 197, 94, 0.18), transparent 24%),
+        radial-gradient(circle at 50% 100%, rgba(245, 158, 11, 0.12), transparent 28%),
+        linear-gradient(145deg, #030712 0%, var(--bg) 46%, var(--bg-2) 100%);
+      overflow-x: hidden;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.36), rgba(0, 0, 0, 0.04));
+      pointer-events: none;
+    }
+
+    .shell {
+      position: relative;
+      min-height: 100vh;
+      z-index: 1;
+    }
+
+    .shell::before,
+    .shell::after {
+      content: "";
+      position: absolute;
+      border-radius: 999px;
+      filter: blur(18px);
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
+    .shell::before {
+      width: 18rem;
+      height: 18rem;
+      top: -8rem;
+      right: -4rem;
+      background: rgba(56, 189, 248, 0.12);
+    }
+
+    .shell::after {
+      width: 16rem;
+      height: 16rem;
+      bottom: -6rem;
+      left: -5rem;
+      background: rgba(34, 197, 94, 0.12);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .brand:hover {
+      color: inherit;
+    }
+
+    .brand-mark {
+      width: 3rem;
+      height: 3rem;
+      border-radius: 1rem;
+      display: grid;
+      place-items: center;
+      font-size: 1.05rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: #04111c;
+      background: linear-gradient(135deg, #f8fafc, #86efac 50%, #22c55e);
+      box-shadow: 0 12px 40px rgba(34, 197, 94, 0.28);
+      flex-shrink: 0;
+    }
+
+    .brand-name {
+      font-weight: 800;
+      letter-spacing: 0.01em;
+    }
+
+    .brand-subtitle {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .card-glass {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 20px 60px rgba(2, 8, 23, 0.36);
+      backdrop-filter: blur(20px);
+    }
+
+    .hero-card {
+      background:
+        linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(34, 197, 94, 0.08) 48%, rgba(245, 158, 11, 0.12)),
+        var(--panel-strong);
+    }
+
+    .badge-soft {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.42rem 0.85rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+    }
+
+    .muted {
+      color: var(--muted) !important;
+    }
+
+    .headline {
+      letter-spacing: -0.03em;
+      line-height: 1.02;
+    }
+
+    .copy {
+      color: rgba(232, 238, 246, 0.86);
+      max-width: 55rem;
+    }
+
+    .form-shell .form-control,
+    .form-shell .form-select {
+      min-height: 3.15rem;
+      border-radius: 1rem;
+      background: rgba(2, 6, 23, 0.42);
+      color: var(--text);
+      border-color: rgba(148, 163, 184, 0.18);
+      box-shadow: none;
+    }
+
+    .form-shell .form-control::placeholder {
+      color: rgba(159, 176, 198, 0.7);
+    }
+
+    .form-shell .form-control:focus,
+    .form-shell .form-select:focus {
+      border-color: rgba(56, 189, 248, 0.48);
+      box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.12);
+    }
+
+    .form-shell label {
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 0.45rem;
+    }
+
+    .form-shell .btn-primary {
+      border: none;
+      background: linear-gradient(135deg, #22c55e, #16a34a);
+      box-shadow: 0 12px 30px rgba(34, 197, 94, 0.24);
+      min-height: 3.15rem;
+    }
+
+    .form-shell .btn-link {
+      color: #93c5fd;
+      text-decoration: none;
+    }
+
+    .form-shell .btn-link:hover {
+      color: #bfdbfe;
+    }
+
+    .divider {
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.22), transparent);
+    }
+
+    .feature-card {
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 1.25rem;
+      background: rgba(255, 255, 255, 0.04);
+      padding: 1rem 1.1rem;
+      min-height: 100%;
+    }
+
+    .feature-label {
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .feature-value {
+      font-weight: 700;
+      margin-top: 0.35rem;
+    }
+
+    .feature-note {
+      color: rgba(232, 238, 246, 0.86);
+      font-size: 0.95rem;
+      margin-top: 0.35rem;
+    }
+
+    .result-shell {
+      margin-top: 1.5rem;
+    }
+
+    .panel-heading {
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .result-map,
+    .result-map .leaflet-container {
+      min-height: 24rem;
+      border-radius: 0 0 var(--radius) var(--radius);
+      background: #08111d;
+    }
+
+    .table-darkish,
+    .table-darkish th,
+    .table-darkish td {
+      color: var(--text);
+      border-color: rgba(148, 163, 184, 0.12) !important;
+    }
+
+    .table-darkish thead th {
+      color: var(--muted);
+      text-transform: uppercase;
+      font-size: 0.76rem;
+      letter-spacing: 0.08em;
+    }
+
+    .data-tree {
+      background: rgba(2, 6, 23, 0.36);
+      border-radius: 1rem;
+      border: 1px solid rgba(148, 163, 184, 0.12);
+      padding: 1rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #dbe7f3;
+      max-height: 30rem;
+      overflow: auto;
+    }
+
+    .tracking-rider-icon {
+      background: transparent;
+      border: 0;
+    }
+
+    .tracking-rider-icon span {
+      display: block;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: radial-gradient(circle at 30% 30%, #ffffff, #86efac 38%, #16a34a 100%);
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45);
+      animation: trackingPulse 1.8s infinite;
+    }
+
+    @keyframes trackingPulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45); }
+      70% { box-shadow: 0 0 0 18px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+
+    @media (max-width: 991.98px) {
+      .headline {
+        font-size: clamp(2rem, 6vw, 3.4rem);
+      }
+    }
+
+    @media (max-width: 575.98px) {
+      .brand-mark {
+        width: 2.6rem;
+        height: 2.6rem;
+        border-radius: 0.9rem;
+      }
+
+      .card-glass {
+        border-radius: 22px;
+      }
+
+      .result-map,
+      .result-map .leaflet-container {
+        min-height: 18rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <main class="container py-4 py-lg-5">
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
+        <a href="/" class="brand">
+          <div class="brand-mark">C</div>
+          <div>
+            <div class="brand-name text-white">Caplog Deliveries</div>
+            <div class="brand-subtitle">Public shipment tracking and live rider movement</div>
+          </div>
+        </a>
+
+        <a class="btn btn-sm btn-light" href="/">Home</a>
+      </div>
+
+      <div class="row g-4 align-items-stretch">
+        <div class="col-xl-5">
+          <div class="card-glass hero-card h-100 p-4 p-lg-5">
+            <div class="badge-soft">Public tracking</div>
+            <h1 class="headline display-5 fw-bold mt-4 mb-3">See where your delivery is, without asking support.</h1>
+            <p class="copy fs-5 mb-4">
+              Search by tracking number, inspect the same package details used in the admin package page,
+              and watch the rider location update on the map when the driver app reports a new point.
+            </p>
+
+            <div class="row g-3">
+              <div class="col-md-6 col-xl-12">
+                <div class="feature-card">
+                  <div class="feature-label">Providers</div>
+                  <div class="feature-value">Speedaf, Dellyman, Sharp Courier</div>
+                </div>
+              </div>
+              <div class="col-md-6 col-xl-12">
+                <div class="feature-card">
+                  <div class="feature-label">Live rider location</div>
+                  <div class="feature-value">Maps update when the rider sends a new GPS point.</div>
+                </div>
+              </div>
+              <div class="col-md-12">
+                <div class="feature-card">
+                  <div class="feature-label">No login required</div>
+                  <div class="feature-value">Use the public tracking page from any browser or phone.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-xl-7">
+          <div class="card-glass p-4 p-lg-5 h-100">
+            <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-4">
+              <div>
+                <h2 class="h3 fw-bold mb-1">Track a shipment</h2>
+                <p class="muted mb-0">
+                  Enter the details below. If you skip the board, we will search every board for the selected provider.
+                </p>
+              </div>
+              <span class="badge-soft">Live lookup</span>
+            </div>
+
+            <form id="trackingForm" class="form-shell">
+              <div class="row g-3">
+                <div class="col-lg-4">
+                  <label for="provider">Provider</label>
+                  <select id="provider" name="provider" class="form-select" required>
+                    <option value="speedaf">Speedaf</option>
+                    <option value="dellyman">Dellyman</option>
+                    <option value="sharp_courier">Sharp Courier</option>
+                  </select>
+                </div>
+                <div class="col-lg-5">
+                  <label for="tracking">Tracking number</label>
+                  <input id="tracking" name="tracking" type="text" class="form-control" placeholder="Enter tracking number" required />
+                </div>
+                <div class="col-lg-3">
+                  <label for="packageId">Package ID</label>
+                  <input id="packageId" name="package_id" type="text" class="form-control" placeholder="Optional" />
+                </div>
+              </div>
+
+              <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
+                <button class="btn btn-link px-0" type="button" data-bs-toggle="collapse" data-bs-target="#advancedOptions" aria-expanded="false" aria-controls="advancedOptions">
+                  Advanced options
+                </button>
+                <button type="submit" class="btn btn-primary px-4">Track package</button>
+              </div>
+
+              <div class="collapse" id="advancedOptions">
+                <div class="divider my-3"></div>
+                <div class="row g-3">
+                  <div class="col-lg-4">
+                    <label for="board">Board</label>
+                    <select id="board" name="board" class="form-select">
+                      <option value="">Auto detect</option>
+                    </select>
+                    <div class="form-text text-info-emphasis mt-1">
+                      Leaving this blank lets the backend search all boards for the selected provider.
+                    </div>
+                  </div>
+                  <div class="col-lg-4">
+                    <label for="dateFrom">Date from</label>
+                    <input id="dateFrom" name="date_from" type="date" class="form-control" />
+                  </div>
+                  <div class="col-lg-4">
+                    <label for="dateTo">Date to</label>
+                    <input id="dateTo" name="date_to" type="date" class="form-control" />
+                  </div>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div id="alertHost" class="result-shell"></div>
+      <div id="resultHost" class="result-shell d-none"></div>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const API_BASE = 'https://api.caplogdeliveries.com';
+    const providers = {
+      speedaf: 'Speedaf',
+      dellyman: 'Dellyman',
+      sharp_courier: 'Sharp Courier',
+    };
+    const boardsByProvider = {
+      speedaf: {
+        arrival: 'Arrived',
+        picked: 'Picked',
+        sent: 'Sent',
+        dispatch: 'Dispatched',
+      },
+      dellyman: {
+        assigned: 'Assigned',
+        intransit: 'In Transit',
+        pending: 'Pending',
+        completed: 'Completed',
+        returned: 'Returned',
+      },
+      sharp_courier: {
+        ofd: 'Out for Delivery',
+      },
+    };
+
+    const form = document.getElementById('trackingForm');
+    const providerSelect = document.getElementById('provider');
+    const trackingInput = document.getElementById('tracking');
+    const boardSelect = document.getElementById('board');
+    const packageIdInput = document.getElementById('packageId');
+    const dateFromInput = document.getElementById('dateFrom');
+    const dateToInput = document.getElementById('dateTo');
+    const alertHost = document.getElementById('alertHost');
+    const resultHost = document.getElementById('resultHost');
+
+    let map = null;
+    let marker = null;
+    let trail = null;
+    let trailPoints = [];
+    let pollTimer = null;
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      }[char]));
+    }
+
+    function displayValue(value, fallback = '-') {
+      if (value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length)) {
+        return fallback;
+      }
+
+      if (typeof value === 'boolean') {
+        return value ? 'Yes' : 'No';
+      }
+
+      if (typeof value === 'number' || typeof value === 'string') {
+        return String(value);
+      }
+
+      if (Array.isArray(value)) {
+        const flat = value.flat(Infinity).filter((item) => item !== null && item !== '' && ['string', 'number', 'boolean'].includes(typeof item)).slice(0, 4);
+        return flat.length ? flat.map(String).join(', ') : fallback;
+      }
+
+      return fallback;
+    }
+
+    function formatMillis(value) {
+      if (!value || Array.isArray(value)) {
+        return '-';
+      }
+
+      const raw = String(value).trim();
+      if (!raw) {
+        return '-';
+      }
+
+      if (/^\d{12,}$/.test(raw)) {
+        const date = new Date(Number(raw));
+        if (!Number.isNaN(date.getTime())) {
+          return date.toLocaleString();
+        }
+      }
+
+      return raw;
+    }
+
+    function setAlert(type, message) {
+      alertHost.innerHTML = `
+        <div class="alert alert-${type} border-0 rounded-4 shadow-sm">
+          <strong class="d-block mb-1">${type === 'danger' ? 'Tracking failed' : 'Tracking update'}</strong>
+          <span>${escapeHtml(message)}</span>
+        </div>
+      `;
+    }
+
+    function clearAlert() {
+      alertHost.innerHTML = '';
+    }
+
+    function syncBoardOptions() {
+      const provider = providerSelect.value;
+      const boards = boardsByProvider[provider] || {};
+      const current = boardSelect.value;
+
+      boardSelect.innerHTML = '<option value="">Auto detect</option>';
+      Object.entries(boards).forEach(([value, label]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        if (value === current) {
+          option.selected = true;
+        }
+        boardSelect.appendChild(option);
+      });
+    }
+
+    function setQueryString(params) {
+      const url = new URL(window.location.href);
+      Object.entries(params).forEach(([key, value]) => {
+        if (value === null || value === undefined || value === '') {
+          url.searchParams.delete(key);
+        } else {
+          url.searchParams.set(key, value);
+        }
+      });
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    function getPayloadSections(payload) {
+      const sections = payload.sections || {};
+      const order = sections['Order Details']?.data || sections['Order Details'] || sections['Waybill Info']?.data || sections['Waybill Info'] || {};
+      const packageData = sections['Selected Package']?.data || sections['Selected Package'] || {};
+      const scanRecords = sections['Scan Records']?.data || sections['Scan Records'] || [];
+      const scanRows = Array.isArray(scanRecords)
+        ? scanRecords
+        : (scanRecords.list || scanRecords.records || scanRecords.data || []);
+      const comments = Array.isArray(order?.Comments) ? order.Comments : [];
+
+      return { sections, order, packageData, scanRows, comments };
+    }
+
+    function timelineFor(provider, order) {
+      if (provider === 'speedaf') {
+        return {
+          Created: formatMillis(order.createTime),
+          Arrived: formatMillis(order.arrivalTime),
+          'Delivery started': formatMillis(order.deliveryTime),
+          Signed: formatMillis(order.signTime),
+        };
+      }
+
+      return {
+        Ordered: displayValue(order.OrderDate || order.OrderedAt, null),
+        Assigned: displayValue(order.AssignedAt, null),
+        'Pickup arrival': displayValue(order.RiderArrivedPickupAt, null),
+        'Delivery arrival': displayValue(order.RiderArrivedDeliveryAt, null),
+        Delivered: displayValue(order.DeliveredAt, null),
+      };
+    }
+
+    function renderMap(locationUrl, initialLocation, rider) {
+      const mapEl = document.getElementById('riderMap');
+      const statusTextEl = document.getElementById('statusText');
+      const riderStatusEl = document.getElementById('riderStatus');
+      const lastUpdatedEl = document.getElementById('lastUpdated');
+
+      if (!mapEl || !window.L) {
+        return;
+      }
+
+      const riderIcon = L.divIcon({
+        className: 'tracking-rider-icon',
+        html: '<span></span>',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10],
+      });
+
+      function ensureMap() {
+        if (!map) {
+          map = L.map('riderMap', { zoomControl: true });
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; OpenStreetMap contributors',
+          }).addTo(map);
+          trail = L.polyline([], {
+            color: '#22c55e',
+            weight: 4,
+            opacity: 0.9,
+          }).addTo(map);
+        }
+        return map;
+      }
+
+      function setStatus(message) {
+        if (statusTextEl) {
+          statusTextEl.textContent = message;
+        }
+      }
+
+      function setRiderStatus(online) {
+        if (!riderStatusEl) {
+          return;
+        }
+        riderStatusEl.classList.remove('text-bg-secondary', 'text-bg-success');
+        riderStatusEl.classList.add(online ? 'text-bg-success' : 'text-bg-secondary');
+        riderStatusEl.textContent = online ? 'Online' : 'Offline';
+      }
+
+      function pushPoint(point) {
+        const last = trailPoints[trailPoints.length - 1];
+        if (!last || last[0] !== point[0] || last[1] !== point[1]) {
+          trailPoints.push(point);
+          if (trailPoints.length > 20) {
+            trailPoints.shift();
+          }
+        }
+        if (trail) {
+          trail.setLatLngs(trailPoints);
+        }
+      }
+
+      function updateMarker(location) {
+        if (!location || location.lat == null || location.lng == null) {
+          setStatus('No recent location updates yet.');
+          return;
+        }
+
+        const point = [Number(location.lat), Number(location.lng)];
+        const mapInstance = ensureMap();
+
+        if (!marker) {
+          marker = L.marker(point, { icon: riderIcon }).addTo(mapInstance);
+          mapInstance.setView(point, 15);
+        } else {
+          marker.setLatLng(point);
+          mapInstance.panTo(point, { animate: true, duration: 0.5 });
+        }
+
+        pushPoint(point);
+
+        if (location.t) {
+          lastUpdatedEl.textContent = location.t;
+          setStatus('Last update: ' + location.t);
+        } else {
+          setStatus('Location received.');
+        }
+      }
+
+      async function pollLocation() {
+        if (!locationUrl) {
+          return;
+        }
+
+        try {
+          const response = await fetch(locationUrl + '&ts=' + Date.now(), {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          });
+
+          if (!response.ok) {
+            setStatus('Unable to fetch the rider location.');
+            return;
+          }
+
+          const payload = await response.json();
+          updateMarker(payload.location || null);
+          setRiderStatus(Boolean(payload.online));
+          if (payload.rider && payload.rider.last_updated && lastUpdatedEl && !payload.location) {
+            lastUpdatedEl.textContent = payload.rider.last_updated;
+          }
+        } catch (error) {
+          setStatus('Waiting for connection...');
+        }
+      }
+
+      setRiderStatus(Boolean(rider?.online));
+
+      if (initialLocation && initialLocation.lat != null && initialLocation.lng != null) {
+        updateMarker(initialLocation);
+      } else {
+        ensureMap().setView([6.5244, 3.3792], 11);
+      }
+
+      if (pollTimer) {
+        clearInterval(pollTimer);
+      }
+      pollLocation();
+      pollTimer = setInterval(pollLocation, 5000);
+    }
+
+    function renderResult(payload, requestParams) {
+      const summary = payload.summary || {};
+      const { sections, order, packageData, scanRows, comments } = getPayloadSections(payload);
+      const rider = payload.rider || {};
+      const timeline = timelineFor(requestParams.provider, order);
+      const hasMap = Boolean(rider.matched);
+      const locationUrl = payload.locationUrl ? new URL(payload.locationUrl, API_BASE).toString() : null;
+      const mapMarkup = hasMap
+        ? `
+          <div class="card-glass p-0 mb-4 overflow-hidden">
+            <div class="p-4 panel-heading d-flex flex-wrap align-items-center justify-content-between gap-3">
+              <div>
+                <h2 class="h4 fw-bold mb-1">Live route</h2>
+                <div id="statusText" class="muted">Waiting for rider location.</div>
+              </div>
+              <span id="riderStatus" class="badge rounded-pill ${rider.online ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${rider.online ? 'Online' : 'Offline'}</span>
+            </div>
+            <div id="riderMap" class="result-map"></div>
+          </div>
+        `
+        : `
+          <div class="card-glass p-4 mb-4">
+            <h2 class="h4 fw-bold mb-2">Live route</h2>
+            <p class="muted mb-0">We could not match this package to a rider account yet, so a live map cannot be shown.</p>
+          </div>
+        `;
+
+      const timelineCards = Object.entries(timeline)
+        .filter(([, value]) => value && value !== '-')
+        .map(([label, value]) => `
+          <div class="col-sm-6 col-lg-3">
+            <div class="feature-card h-100 p-3">
+              <div class="feature-label">${escapeHtml(label)}</div>
+              <div class="feature-value">${escapeHtml(value)}</div>
+            </div>
+          </div>
+        `)
+        .join('');
+
+      const scanTable = Array.isArray(scanRows) && scanRows.length
+        ? `
+          <div class="card-glass p-0 mb-4 overflow-hidden">
+            <div class="p-4 panel-heading">
+              <h2 class="h4 fw-bold mb-1">Scan activity</h2>
+              <div class="muted">Recent provider scans from the package API.</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover align-middle mb-0 table-darkish">
+                <thead>
+                  <tr>
+                    <th class="ps-4">Time</th>
+                    <th>Site</th>
+                    <th>Action</th>
+                    <th class="pe-4">Operator</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${scanRows.map((scan) => `
+                    <tr>
+                      <td class="ps-4 text-info-emphasis small">${escapeHtml(formatMillis(scan.operationTime || scan.scanTime || scan.createTime))}</td>
+                      <td>${escapeHtml(displayValue(scan.operationSiteName || scan.siteName || scan.scanSiteName))}</td>
+                      <td>${escapeHtml(displayValue(scan.operationTypeName || scan.scanTypeName || scan.actionName || scan.remark))}</td>
+                      <td class="pe-4">${escapeHtml(displayValue(scan.operatorName || scan.createByName))}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `
+        : '';
+
+      const commentsTable = Array.isArray(comments) && comments.length
+        ? `
+          <div class="card-glass p-0 mb-4 overflow-hidden">
+            <div class="p-4 panel-heading">
+              <h2 class="h4 fw-bold mb-1">Comments</h2>
+              <div class="muted">Notes returned by the Dellyman order details response.</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-hover align-middle mb-0 table-darkish">
+                <thead>
+                  <tr>
+                    <th class="ps-4">Date</th>
+                    <th>By</th>
+                    <th class="pe-4">Comment</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${comments.map((comment) => `
+                    <tr>
+                      <td class="ps-4 text-info-emphasis small">${escapeHtml(displayValue(comment.CreatedAt))}</td>
+                      <td>${escapeHtml(displayValue(comment.CommentedBy))}</td>
+                      <td class="pe-4">${escapeHtml(displayValue(comment.Comment))}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `
+        : '';
+
+      resultHost.classList.remove('d-none');
+      resultHost.innerHTML = `
+        <div class="card-glass hero-card p-4 p-lg-5 mb-4">
+          <div class="row g-4 align-items-start">
+            <div class="col-lg-8">
+              <div class="badge-soft">Tracking result</div>
+              <h2 class="headline display-6 fw-bold mt-3 mb-2">${escapeHtml(displayValue(summary.Tracking, requestParams.tracking))}</h2>
+              <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">${escapeHtml(payload.providerLabel || providers[requestParams.provider] || requestParams.provider)} / ${escapeHtml(payload.boardLabel || requestParams.board || 'Auto detect')}</span>
+                <span class="badge rounded-pill ${rider.matched ? 'text-bg-info' : 'text-bg-secondary'} px-3 py-2">${rider.matched ? 'Rider linked' : 'Rider not linked yet'}</span>
+                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">Status: ${escapeHtml(displayValue(summary.Status, 'Unknown'))}</span>
+              </div>
+              <p class="copy mb-0">
+                This page loads the same provider data as the admin package details and resolves the rider against the driver database so live location can be displayed when available.
+              </p>
+            </div>
+            <div class="col-lg-4">
+              <div class="card-glass p-4 h-100">
+                <div class="muted small text-uppercase fw-semibold">Current rider</div>
+                <div class="h4 fw-bold mb-1">${escapeHtml(displayValue(rider.display_name || rider.name, payload.riderName || 'Unlinked rider'))}</div>
+                <div class="muted">${escapeHtml(displayValue(rider.phone, 'No phone on file'))}</div>
+                <div class="divider my-3"></div>
+                <div class="row g-3">
+                  <div class="col-6">
+                    <div class="feature-card p-3">
+                      <div class="feature-label">City</div>
+                      <div class="feature-value">${escapeHtml(displayValue(rider.city))}</div>
+                    </div>
+                  </div>
+                  <div class="col-6">
+                    <div class="feature-card p-3">
+                      <div class="feature-label">Online</div>
+                      <div class="feature-value">${rider.online ? 'Yes' : 'No'}</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="muted small mt-3">Last update</div>
+                <div id="lastUpdated" class="fw-semibold">${escapeHtml(displayValue(payload.location?.t || rider.last_updated, 'n/a'))}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        ${payload.error ? `
+          <div class="alert alert-warning border-0 rounded-4 mb-4">
+            <strong class="d-block mb-1">We could not fully load every package section.</strong>
+            <span>${escapeHtml(payload.error)}</span>
+          </div>
+        ` : ''}
+
+        <div class="row g-4">
+          <div class="col-xl-7">
+            <div class="card-glass p-4 mb-4">
+              <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+                <div>
+                  <h3 class="h4 fw-bold mb-1">Package summary</h3>
+                  <div class="muted">The public view mirrors the admin package data before adding rider location.</div>
+                </div>
+                <span class="badge-soft">${escapeHtml(payload.providerLabel || providers[requestParams.provider] || requestParams.provider)}</span>
+              </div>
+
+              <div class="row g-3">
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Recipient</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary['Recipient Name']))}</div>
+                    <div class="feature-note">${escapeHtml(displayValue(summary['Recipient Phone']))}</div>
+                  </div>
+                </div>
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Customer</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary.Customer))}</div>
+                  </div>
+                </div>
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Delivery rider</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary['Delivery Rider'], rider.display_name || rider.name || payload.riderName || '-'))}</div>
+                  </div>
+                </div>
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Status</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary.Status, 'Unknown'))}</div>
+                  </div>
+                </div>
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Pickup</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary.Pickup, displayValue(order.waybillSender?.senderAddress, '-')))}</div>
+                  </div>
+                </div>
+                <div class="col-md-6">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Delivery</div>
+                    <div class="feature-value">${escapeHtml(displayValue(summary.Delivery, displayValue(order.waybillReceiver?.receiverAddress, '-')))}</div>
+                  </div>
+                </div>
+                <div class="col-12">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Package</div>
+                    <div class="feature-value">${escapeHtml(displayValue(packageData.PackageDescription || order.goodsName))}</div>
+                    <div class="feature-note">
+                      Weight: ${escapeHtml(displayValue(packageData.PackageWeight || order.actualWeight || order.forecastWeight))}
+                      &middot; Pieces: ${escapeHtml(displayValue(order.packageNumber || order.NumOfPackages))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-glass p-4 mb-4">
+              <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+                <div>
+                  <h3 class="h4 fw-bold mb-1">Timeline</h3>
+                  <div class="muted">Milestones derived from the provider payload.</div>
+                </div>
+              </div>
+              <div class="row g-3">
+                ${timelineCards}
+              </div>
+            </div>
+
+            ${scanTable}
+            ${commentsTable}
+
+            <div class="card-glass p-0 mb-4 overflow-hidden">
+              <div class="p-4 panel-heading d-flex align-items-center justify-content-between gap-3">
+                <div>
+                  <h3 class="h4 fw-bold mb-1">Provider payload</h3>
+                  <div class="muted">Raw package data and derived summary values.</div>
+                </div>
+                <button class="btn btn-sm btn-light" type="button" data-bs-toggle="collapse" data-bs-target="#rawPayload" aria-expanded="false">
+                  Toggle raw data
+                </button>
+              </div>
+              <div class="collapse" id="rawPayload">
+                <div class="p-4">
+                  <div class="data-tree">${escapeHtml(JSON.stringify(payload, null, 2))}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-xl-5">
+            ${mapMarkup}
+            <div class="card-glass p-4 mb-4">
+              <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+                <div>
+                  <h3 class="h4 fw-bold mb-1">Look up another package</h3>
+                  <div class="muted">Use the same public tracking form without leaving the page.</div>
+                </div>
+              </div>
+              <form id="miniTrackingForm" class="form-shell">
+                <div class="row g-3">
+                  <div class="col-12">
+                    <label for="miniTracking">Tracking number</label>
+                    <input id="miniTracking" class="form-control" type="text" placeholder="Enter tracking number" />
+                  </div>
+                </div>
+                <div class="d-flex justify-content-end mt-3">
+                  <button class="btn btn-primary px-4" type="submit">Track package</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const miniTrackingForm = document.getElementById('miniTrackingForm');
+      if (miniTrackingForm) {
+        miniTrackingForm.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const value = document.getElementById('miniTracking').value.trim();
+          trackingInput.value = value;
+          loadTracking({
+            provider: providerSelect.value,
+            tracking: value,
+            board: boardSelect.value,
+            package_id: packageIdInput.value.trim(),
+            date_from: dateFromInput.value,
+            date_to: dateToInput.value,
+          }).catch((error) => {
+            setAlert('danger', error.message || 'Unable to load tracking details.');
+            resultHost.classList.add('d-none');
+          });
+        }, { once: true });
+      }
+
+      if (hasMap) {
+        renderMap(locationUrl, payload.location || null, rider);
+      }
+    }
+
+    async function loadTracking(params) {
+      const provider = params.provider || providerSelect.value || 'speedaf';
+      const tracking = params.tracking || trackingInput.value.trim();
+      const board = params.board || boardSelect.value || '';
+      const packageId = params.package_id || packageIdInput.value.trim();
+      const dateFrom = params.date_from || dateFromInput.value;
+      const dateTo = params.date_to || dateToInput.value;
+
+      if (!tracking) {
+        setAlert('warning', 'Please enter a tracking number.');
+        resultHost.classList.add('d-none');
+        return;
+      }
+
+      clearAlert();
+      resultHost.classList.remove('d-none');
+      resultHost.innerHTML = `
+        <div class="card-glass p-4">
+          <div class="d-flex align-items-center gap-3">
+            <div class="spinner-border text-success" role="status" aria-hidden="true"></div>
+            <div>
+              <div class="fw-bold">Loading tracking details...</div>
+              <div class="muted small">Fetching package data and rider location from the backend.</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const query = new URLSearchParams({
+        json: '1',
+      });
+      if (board) query.set('board', board);
+      if (packageId) query.set('package_id', packageId);
+      if (dateFrom) query.set('date_from', dateFrom);
+      if (dateTo) query.set('date_to', dateTo);
+
+      const apiUrl = `${API_BASE}/tracking/${encodeURIComponent(provider)}/${encodeURIComponent(tracking)}?${query.toString()}`;
+      const response = await fetch(apiUrl, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Tracking request failed with HTTP ${response.status}.`);
+      }
+
+      const payload = await response.json();
+      renderResult(payload, { provider, tracking, board, package_id: packageId, date_from: dateFrom, date_to: dateTo });
+      setQueryString({ provider, tracking, board, package_id: packageId, date_from: dateFrom, date_to: dateTo });
+    }
+
+    function populateFromQuery() {
+      const params = new URLSearchParams(window.location.search);
+      const provider = params.get('provider') || 'speedaf';
+      providerSelect.value = providers[provider] ? provider : 'speedaf';
+      syncBoardOptions();
+      const board = params.get('board') || '';
+      if (board) {
+        boardSelect.value = board;
+      }
+      trackingInput.value = params.get('tracking') || '';
+      packageIdInput.value = params.get('package_id') || '';
+      dateFromInput.value = params.get('date_from') || '';
+      dateToInput.value = params.get('date_to') || '';
+      if (params.get('tracking')) {
+        loadTracking({
+          provider: providerSelect.value,
+          tracking: trackingInput.value.trim(),
+          board: boardSelect.value,
+          package_id: packageIdInput.value.trim(),
+          date_from: dateFromInput.value,
+          date_to: dateToInput.value,
+        }).catch((error) => {
+          setAlert('danger', error.message || 'Unable to load tracking details.');
+          resultHost.classList.add('d-none');
+        });
+      }
+    }
+
+    providerSelect.addEventListener('change', syncBoardOptions);
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      loadTracking({
+        provider: providerSelect.value,
+        tracking: trackingInput.value.trim(),
+        board: boardSelect.value,
+        package_id: packageIdInput.value.trim(),
+        date_from: dateFromInput.value,
+        date_to: dateToInput.value,
+      }).catch((error) => {
+        setAlert('danger', error.message || 'Unable to load tracking details.');
+        resultHost.classList.add('d-none');
+      });
+    });
+
+    syncBoardOptions();
+    populateFromQuery();
+  </script>
+</body>
+</html>
