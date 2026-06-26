@@ -6,6 +6,7 @@
   <meta name="description" content="Track your Caplog delivery and follow the rider live on the map." />
   <meta name="theme-color" content="#07111d" />
   <title>Track Package | Caplog Deliveries</title>
+  <link rel="icon" type="image/png" href="/caplog-logomark.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -106,16 +107,21 @@
     .brand-mark {
       width: 3rem;
       height: 3rem;
-      border-radius: 1rem;
+      border-radius: 0.9rem;
       display: grid;
       place-items: center;
-      font-size: 1.05rem;
-      font-weight: 800;
-      letter-spacing: 0.06em;
-      color: #04111c;
-      background: linear-gradient(135deg, #f8fafc, #86efac 50%, #22c55e);
-      box-shadow: 0 12px 40px rgba(34, 197, 94, 0.28);
+      padding: 0.32rem;
+      background: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 12px 40px rgba(34, 197, 94, 0.24);
       flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .brand-mark img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
     }
 
     .brand-name {
@@ -400,7 +406,9 @@
     <main class="container py-4 py-lg-5">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
         <a href="/" class="brand">
-          <div class="brand-mark">C</div>
+          <span class="brand-mark">
+            <img src="/caplog-logomark.png" alt="CAPLOG logomark" />
+          </span>
           <div>
             <div class="brand-name text-white">Caplog Deliveries</div>
             <div class="brand-subtitle">Public shipment tracking and live rider movement</div>
