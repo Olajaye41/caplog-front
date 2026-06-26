@@ -274,6 +274,11 @@
       background: #08111d;
     }
 
+    .priority-map .result-map,
+    .priority-map .result-map .leaflet-container {
+      min-height: 34rem;
+    }
+
     .table-darkish,
     .table-darkish th,
     .table-darkish td {
@@ -382,6 +387,11 @@
       .result-map .leaflet-container {
         min-height: 18rem;
       }
+
+      .priority-map .result-map,
+      .priority-map .result-map .leaflet-container {
+        min-height: 22rem;
+      }
     }
   </style>
 </head>
@@ -400,21 +410,21 @@
         <a class="btn btn-sm btn-light" href="/">Home</a>
       </div>
 
-      <div class="row g-4 align-items-stretch">
+      <div id="lookupPanel" class="row g-4 align-items-stretch">
         <div class="col-xl-5">
           <div class="card-glass hero-card h-100 p-4 p-lg-5">
             <div class="badge-soft">Public tracking</div>
             <h1 class="headline display-5 fw-bold mt-4 mb-3">See where your delivery is, without asking support.</h1>
             <p class="copy fs-5 mb-4">
-              Search by tracking number to view the public recipient, status, package, customer, delivery rider,
-              and watch the rider location update on the map when the driver app reports a new point.
+              Search by tracking number to view the recipient, status, package, customer, delivery rider,
+              and live map updates when the driver app reports a new point.
             </p>
 
             <div class="row g-3">
               <div class="col-md-6 col-xl-12">
                 <div class="feature-card">
-                  <div class="feature-label">Providers</div>
-                  <div class="feature-value">Speedaf, Dellyman, Sharp Courier</div>
+                  <div class="feature-label">Single lookup</div>
+                  <div class="feature-value">Enter only the tracking number.</div>
                 </div>
               </div>
               <div class="col-md-6 col-xl-12">
@@ -439,59 +449,20 @@
               <div>
                 <h2 class="h3 fw-bold mb-1">Track a shipment</h2>
                 <p class="muted mb-0">
-                  Enter the details below. If you skip the board, we will search every board for the selected provider.
+                  Enter your tracking number and we will search across available delivery providers.
                 </p>
               </div>
               <span class="badge-soft">Live lookup</span>
             </div>
 
             <form id="trackingForm" class="form-shell">
-              <div class="row g-3">
-                <div class="col-lg-4">
-                  <label for="provider">Provider</label>
-                  <select id="provider" name="provider" class="form-select" required>
-                    <option value="speedaf">Speedaf</option>
-                    <option value="dellyman">Dellyman</option>
-                    <option value="sharp_courier">Sharp Courier</option>
-                  </select>
-                </div>
-                <div class="col-lg-5">
+              <div class="row g-3 align-items-end">
+                <div class="col-lg-8">
                   <label for="tracking">Tracking number</label>
                   <input id="tracking" name="tracking" type="text" class="form-control" placeholder="Enter tracking number" required />
                 </div>
-                <div class="col-lg-3">
-                  <label for="packageId">Package ID</label>
-                  <input id="packageId" name="package_id" type="text" class="form-control" placeholder="Optional" />
-                </div>
-              </div>
-
-              <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
-                <button class="btn btn-link px-0" type="button" data-bs-toggle="collapse" data-bs-target="#advancedOptions" aria-expanded="false" aria-controls="advancedOptions">
-                  Advanced options
-                </button>
-                <button type="submit" class="btn btn-primary px-4">Track package</button>
-              </div>
-
-              <div class="collapse" id="advancedOptions">
-                <div class="divider my-3"></div>
-                <div class="row g-3">
-                  <div class="col-lg-4">
-                    <label for="board">Board</label>
-                    <select id="board" name="board" class="form-select">
-                      <option value="">Auto detect</option>
-                    </select>
-                    <div class="form-text text-info-emphasis mt-1">
-                      Leaving this blank lets the backend search all boards for the selected provider.
-                    </div>
-                  </div>
-                  <div class="col-lg-4">
-                    <label for="dateFrom">Date from</label>
-                    <input id="dateFrom" name="date_from" type="date" class="form-control" />
-                  </div>
-                  <div class="col-lg-4">
-                    <label for="dateTo">Date to</label>
-                    <input id="dateTo" name="date_to" type="date" class="form-control" />
-                  </div>
+                <div class="col-lg-4">
+                  <button type="submit" class="btn btn-primary px-4 w-100">Track package</button>
                 </div>
               </div>
             </form>
@@ -513,32 +484,11 @@
       dellyman: 'Dellyman',
       sharp_courier: 'Sharp Courier',
     };
-    const boardsByProvider = {
-      speedaf: {
-        arrival: 'Arrived',
-        picked: 'Picked',
-        sent: 'Sent',
-        dispatch: 'Dispatched',
-      },
-      dellyman: {
-        assigned: 'Assigned',
-        intransit: 'In Transit',
-        pending: 'Pending',
-        completed: 'Completed',
-        returned: 'Returned',
-      },
-      sharp_courier: {
-        ofd: 'Out for Delivery',
-      },
-    };
+    const providerKeys = Object.keys(providers);
 
     const form = document.getElementById('trackingForm');
-    const providerSelect = document.getElementById('provider');
+    const lookupPanel = document.getElementById('lookupPanel');
     const trackingInput = document.getElementById('tracking');
-    const boardSelect = document.getElementById('board');
-    const packageIdInput = document.getElementById('packageId');
-    const dateFromInput = document.getElementById('dateFrom');
-    const dateToInput = document.getElementById('dateTo');
     const alertHost = document.getElementById('alertHost');
     const resultHost = document.getElementById('resultHost');
 
@@ -590,23 +540,6 @@
 
     function clearAlert() {
       alertHost.innerHTML = '';
-    }
-
-    function syncBoardOptions() {
-      const provider = providerSelect.value;
-      const boards = boardsByProvider[provider] || {};
-      const current = boardSelect.value;
-
-      boardSelect.innerHTML = '<option value="">Auto detect</option>';
-      Object.entries(boards).forEach(([value, label]) => {
-        const option = document.createElement('option');
-        option.value = value;
-        option.textContent = label;
-        if (value === current) {
-          option.selected = true;
-        }
-        boardSelect.appendChild(option);
-      });
     }
 
     function setQueryString(params) {
@@ -750,6 +683,22 @@
       pollTimer = setInterval(pollLocation, 5000);
     }
 
+    function resetMap() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+
+      if (map) {
+        map.remove();
+      }
+
+      map = null;
+      marker = null;
+      trail = null;
+      trailPoints = [];
+    }
+
     function renderResult(payload, requestParams) {
       const recipient = payload.recipient || {};
       const packageInfo = payload.package || {};
@@ -758,14 +707,7 @@
       const timelineItems = Array.isArray(payload.timeline)
         ? payload.timeline
         : Object.entries(payload.timeline || {}).map(([label, value]) => ({ label, value }));
-      const locationQuery = new URLSearchParams();
-      if (requestParams.board) locationQuery.set('board', requestParams.board);
-      if (requestParams.package_id) locationQuery.set('package_id', requestParams.package_id);
-      if (requestParams.date_from) locationQuery.set('date_from', requestParams.date_from);
-      if (requestParams.date_to) locationQuery.set('date_to', requestParams.date_to);
-      const locationUrl = `${API_BASE}/tracking/${encodeURIComponent(requestParams.provider)}/${encodeURIComponent(requestParams.tracking)}/location${locationQuery.toString() ? `?${locationQuery.toString()}` : ''}`;
-      const providerLabel = providers[requestParams.provider] || requestParams.provider;
-      const boardLabel = requestParams.board || 'Auto detect';
+      const locationUrl = `${API_BASE}/tracking/${encodeURIComponent(requestParams.provider)}/${encodeURIComponent(requestParams.tracking)}/location`;
       const recipientName = typeof recipient === 'string' ? recipient : recipient.name;
       const packageDescription = typeof packageInfo === 'string' ? packageInfo : packageInfo.description;
       const riderName = typeof deliveryRider === 'string' ? deliveryRider : deliveryRider.name;
@@ -782,66 +724,75 @@
         `)
         .join('');
 
+      resetMap();
+      clearAlert();
+      lookupPanel.classList.add('d-none');
       resultHost.classList.remove('d-none');
       resultHost.innerHTML = `
-        <div class="card-glass hero-card p-4 p-lg-5 mb-4">
-          <div class="row g-4 align-items-start">
-            <div class="col-lg-8">
-              <div class="badge-soft">Tracking result</div>
-              <h2 class="headline display-6 fw-bold mt-3 mb-2">${escapeHtml(displayValue(requestParams.tracking))}</h2>
-              <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">${escapeHtml(providerLabel)} / ${escapeHtml(boardLabel)}</span>
-                <span class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Online' : 'Offline'}</span>
-                <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">Status: ${escapeHtml(displayValue(payload.status, 'Unknown'))}</span>
-              </div>
-              <p class="copy mb-0">
-                This page shows the public shipment details allowed by the API, plus the rider live location when available.
-              </p>
-            </div>
-            <div class="col-lg-4">
-              <div class="card-glass p-4 h-100">
-                <div class="muted small text-uppercase fw-semibold">Delivery rider</div>
-                <div class="h4 fw-bold mb-1">${escapeHtml(displayValue(riderName, 'Unlinked rider'))}</div>
-                <div class="muted">Public rider profile</div>
-                <div class="divider my-3"></div>
-                <div class="muted small">Last update</div>
-                <div id="lastUpdated" class="fw-semibold">${escapeHtml(displayValue(driverLiveLocation?.t, 'n/a'))}</div>
-              </div>
+        <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-4">
+          <div>
+            <div class="badge-soft">Tracking result</div>
+            <h1 class="headline display-6 fw-bold mt-3 mb-2">${escapeHtml(displayValue(requestParams.tracking))}</h1>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+              <span class="badge rounded-pill text-bg-light text-dark px-3 py-2">Status: ${escapeHtml(displayValue(payload.status, 'Unknown'))}</span>
+              <span class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Rider online' : 'Rider offline'}</span>
             </div>
           </div>
+
+          <form id="miniTrackingFormDesktop" class="form-shell card-glass p-3 d-none d-lg-block">
+            <div class="d-flex flex-wrap align-items-end gap-2">
+              <div>
+                <label for="miniTrackingDesktop">Track another package</label>
+                <input id="miniTrackingDesktop" class="form-control" type="text" placeholder="Tracking number" />
+              </div>
+              <button class="btn btn-primary px-4" type="submit">Track</button>
+            </div>
+          </form>
         </div>
 
-        <div class="row g-4">
-          <div class="col-xl-7">
-            <div class="card-glass p-4 mb-4">
+        <div class="row g-4 align-items-start">
+          <div class="col-xl-8">
+            <div class="card-glass p-0 mb-4 overflow-hidden priority-map">
+              <div class="p-4 panel-heading d-flex flex-wrap align-items-center justify-content-between gap-3">
+                <div>
+                  <h2 class="h4 fw-bold mb-1">Live rider map</h2>
+                  <div id="statusText" class="muted">Waiting for rider location.</div>
+                </div>
+                <span id="riderStatus" class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Online' : 'Offline'}</span>
+              </div>
+              <div id="riderMap" class="result-map"></div>
+            </div>
+          </div>
+
+          <div class="col-xl-4">
+            <div class="card-glass p-4 mb-4 h-100">
               <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>
-                  <h3 class="h4 fw-bold mb-1">Public package details</h3>
-                  <div class="muted">Only the allowed fields are shown here.</div>
+                  <h2 class="h4 fw-bold mb-1">Package information</h2>
+                  <div class="muted">Recipient, rider, customer, package, and status.</div>
                 </div>
-                <span class="badge-soft">${escapeHtml(providerLabel)}</span>
               </div>
 
               <div class="row g-3">
-                <div class="col-md-6">
+                <div class="col-12">
                   <div class="feature-card h-100">
                     <div class="feature-label">Recipient</div>
                     <div class="feature-value">${escapeHtml(displayValue(recipientName))}</div>
                   </div>
                 </div>
-                <div class="col-md-6">
+                <div class="col-12">
                   <div class="feature-card h-100">
                     <div class="feature-label">Customer</div>
                     <div class="feature-value">${escapeHtml(displayValue(payload.customer))}</div>
                   </div>
                 </div>
-                <div class="col-md-6">
+                <div class="col-12">
                   <div class="feature-card h-100">
                     <div class="feature-label">Status</div>
                     <div class="feature-value">${escapeHtml(displayValue(payload.status, 'Unknown'))}</div>
                   </div>
                 </div>
-                <div class="col-md-6">
+                <div class="col-12">
                   <div class="feature-card h-100">
                     <div class="feature-label">Delivery rider</div>
                     <div class="feature-value">${escapeHtml(displayValue(riderName, 'Unlinked rider'))}</div>
@@ -854,97 +805,81 @@
                     <div class="feature-value">${escapeHtml(displayValue(packageDescription, '-'))}</div>
                   </div>
                 </div>
-              </div>
-            </div>
-
-            <div class="card-glass p-4 mb-4">
-              <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
-                <div>
-                  <h3 class="h4 fw-bold mb-1">Timeline</h3>
-                  <div class="muted">Milestones returned by the public tracking API.</div>
-                </div>
-              </div>
-              <div class="row g-3">
-                ${timelineCards || `
-                  <div class="col-12">
-                    <div class="feature-card h-100 p-3">
-                      <div class="feature-value">No timeline is available yet.</div>
-                    </div>
+                <div class="col-12">
+                  <div class="feature-card h-100">
+                    <div class="feature-label">Last location update</div>
+                    <div id="lastUpdated" class="feature-value">${escapeHtml(displayValue(driverLiveLocation?.t, 'n/a'))}</div>
                   </div>
-                `}
+                </div>
               </div>
             </div>
           </div>
+        </div>
 
-          <div class="col-xl-5">
-            <div class="card-glass p-0 mb-4 overflow-hidden">
-              <div class="p-4 panel-heading d-flex flex-wrap align-items-center justify-content-between gap-3">
-                <div>
-                  <h2 class="h4 fw-bold mb-1">Live route</h2>
-                  <div id="statusText" class="muted">Waiting for rider location.</div>
-                </div>
-                <span id="riderStatus" class="badge rounded-pill ${riderOnline ? 'text-bg-success' : 'text-bg-secondary'} px-3 py-2">${riderOnline ? 'Online' : 'Offline'}</span>
-              </div>
-              <div id="riderMap" class="result-map"></div>
+        <form id="miniTrackingFormMobile" class="form-shell card-glass p-3 mb-4 d-lg-none">
+          <div class="row g-2 align-items-end">
+            <div class="col-12">
+              <label for="miniTrackingMobile">Track another package</label>
+              <input id="miniTrackingMobile" class="form-control" type="text" placeholder="Tracking number" />
             </div>
+            <div class="col-12">
+              <button class="btn btn-primary px-4 w-100" type="submit">Track</button>
+            </div>
+          </div>
+        </form>
 
-            <div class="card-glass p-4 mb-4">
-              <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
-                <div>
-                  <h3 class="h4 fw-bold mb-1">Look up another package</h3>
-                  <div class="muted">Use the same public tracking form without leaving the page.</div>
+        <div class="card-glass p-4 mb-4">
+          <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+            <div>
+              <h2 class="h4 fw-bold mb-1">Timeline</h2>
+              <div class="muted">Milestones returned by the public tracking API.</div>
+            </div>
+          </div>
+          <div class="row g-3">
+            ${timelineCards || `
+              <div class="col-12">
+                <div class="feature-card h-100 p-3">
+                  <div class="feature-value">No timeline is available yet.</div>
                 </div>
               </div>
-              <form id="miniTrackingForm" class="form-shell">
-                <div class="row g-3">
-                  <div class="col-12">
-                    <label for="miniTracking">Tracking number</label>
-                    <input id="miniTracking" class="form-control" type="text" placeholder="Enter tracking number" />
-                  </div>
-                </div>
-                <div class="d-flex justify-content-end mt-3">
-                  <button class="btn btn-primary px-4" type="submit">Track package</button>
-                </div>
-              </form>
-            </div>
+            `}
           </div>
         </div>
       `;
 
-      const miniTrackingForm = document.getElementById('miniTrackingForm');
-      if (miniTrackingForm) {
+      function bindMiniTrackingForm(formId, inputId) {
+        const miniTrackingForm = document.getElementById(formId);
+        const miniTrackingInput = document.getElementById(inputId);
+        if (!miniTrackingForm || !miniTrackingInput) {
+          return;
+        }
+
         miniTrackingForm.addEventListener('submit', (event) => {
           event.preventDefault();
-          const value = document.getElementById('miniTracking').value.trim();
+          const value = miniTrackingInput.value.trim();
           trackingInput.value = value;
           loadTracking({
-            provider: providerSelect.value,
             tracking: value,
-            board: boardSelect.value,
-            package_id: packageIdInput.value.trim(),
-            date_from: dateFromInput.value,
-            date_to: dateToInput.value,
           }).catch((error) => {
             setAlert('danger', error.message || 'Unable to load tracking details.');
+            lookupPanel.classList.remove('d-none');
             resultHost.classList.add('d-none');
           });
-        }, { once: true });
+        });
       }
 
+      bindMiniTrackingForm('miniTrackingFormDesktop', 'miniTrackingDesktop');
+      bindMiniTrackingForm('miniTrackingFormMobile', 'miniTrackingMobile');
+
       renderMap(locationUrl, driverLiveLocation, deliveryRider);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     async function loadTracking(params) {
-      const provider = params.provider || providerSelect.value || 'speedaf';
       const tracking = params.tracking || trackingInput.value.trim();
-      const board = params.board || boardSelect.value || '';
-      const packageId = params.package_id || packageIdInput.value.trim();
-      const dateFrom = params.date_from || dateFromInput.value;
-      const dateTo = params.date_to || dateToInput.value;
 
       if (!tracking) {
         setAlert('warning', 'Please enter a tracking number.');
-        resultHost.classList.add('d-none');
         return;
       }
 
@@ -956,20 +891,42 @@
             <div class="spinner-border text-success" role="status" aria-hidden="true"></div>
             <div>
               <div class="fw-bold">Loading tracking details...</div>
-              <div class="muted small">Fetching public tracking details and rider location from the backend.</div>
+              <div class="muted small">Searching available providers for this tracking number.</div>
             </div>
           </div>
         </div>
       `;
 
-      const query = new URLSearchParams({
-        json: '1',
-      });
-      if (board) query.set('board', board);
-      if (packageId) query.set('package_id', packageId);
-      if (dateFrom) query.set('date_from', dateFrom);
-      if (dateTo) query.set('date_to', dateTo);
+      const match = await findTrackingMatch(tracking);
+      renderResult(match.payload, { provider: match.provider, tracking });
+      setQueryString({ tracking });
+    }
 
+    async function findTrackingMatch(tracking) {
+      let temporaryError = null;
+
+      for (const provider of providerKeys) {
+        try {
+          const payload = await fetchTrackingForProvider(provider, tracking);
+          return { provider, payload };
+        } catch (error) {
+          if (error.status !== 404) {
+            temporaryError = error;
+          }
+        }
+      }
+
+      if (temporaryError) {
+        throw temporaryError;
+      }
+
+      const error = new Error('We could not find that package. Check the tracking number and try again.');
+      error.status = 404;
+      throw error;
+    }
+
+    async function fetchTrackingForProvider(provider, tracking) {
+      const query = new URLSearchParams({ json: '1' });
       const apiUrl = `${API_BASE}/tracking/${encodeURIComponent(provider)}/${encodeURIComponent(tracking)}?${query.toString()}`;
       const response = await fetch(apiUrl, {
         cache: 'no-store',
@@ -977,64 +934,46 @@
       });
 
       if (!response.ok) {
+        const error = new Error();
+        error.status = response.status;
+
         if (response.status === 404) {
-          throw new Error('We could not find that package. Check the tracking number and provider, then try again.');
+          error.message = 'We could not find that package. Check the tracking number and try again.';
+          throw error;
         }
 
-        throw new Error('Tracking is temporarily unavailable. Please try again shortly.');
+        error.message = 'Tracking is temporarily unavailable. Please try again shortly.';
+        throw error;
       }
 
-      const payload = await response.json();
-      renderResult(payload, { provider, tracking, board, package_id: packageId, date_from: dateFrom, date_to: dateTo });
-      setQueryString({ provider, tracking, board, package_id: packageId, date_from: dateFrom, date_to: dateTo });
+      return response.json();
     }
 
     function populateFromQuery() {
       const params = new URLSearchParams(window.location.search);
-      const provider = params.get('provider') || 'speedaf';
-      providerSelect.value = providers[provider] ? provider : 'speedaf';
-      syncBoardOptions();
-      const board = params.get('board') || '';
-      if (board) {
-        boardSelect.value = board;
-      }
       trackingInput.value = params.get('tracking') || '';
-      packageIdInput.value = params.get('package_id') || '';
-      dateFromInput.value = params.get('date_from') || '';
-      dateToInput.value = params.get('date_to') || '';
       if (params.get('tracking')) {
         loadTracking({
-          provider: providerSelect.value,
           tracking: trackingInput.value.trim(),
-          board: boardSelect.value,
-          package_id: packageIdInput.value.trim(),
-          date_from: dateFromInput.value,
-          date_to: dateToInput.value,
         }).catch((error) => {
           setAlert('danger', error.message || 'Unable to load tracking details.');
+          lookupPanel.classList.remove('d-none');
           resultHost.classList.add('d-none');
         });
       }
     }
 
-    providerSelect.addEventListener('change', syncBoardOptions);
-
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       loadTracking({
-        provider: providerSelect.value,
         tracking: trackingInput.value.trim(),
-        board: boardSelect.value,
-        package_id: packageIdInput.value.trim(),
-        date_from: dateFromInput.value,
-        date_to: dateToInput.value,
       }).catch((error) => {
         setAlert('danger', error.message || 'Unable to load tracking details.');
+        lookupPanel.classList.remove('d-none');
         resultHost.classList.add('d-none');
       });
     });
 
-    syncBoardOptions();
     populateFromQuery();
   </script>
 </body>
