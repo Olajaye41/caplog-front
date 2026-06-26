@@ -11,7 +11,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
-  <link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet" />
   <style>
     :root {
       --bg: #07111d;
@@ -273,15 +272,15 @@
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
     }
 
-    .result-map,
-    .result-map .leaflet-container {
+    .result-map {
+      position: relative;
       min-height: 24rem;
       border-radius: 0 0 var(--radius) var(--radius);
       background: #08111d;
+      overflow: hidden;
     }
 
-    .priority-map .result-map,
-    .priority-map .result-map .leaflet-container {
+    .priority-map .result-map {
       min-height: 34rem;
     }
 
@@ -311,25 +310,16 @@
       overflow: auto;
     }
 
-    .tracking-rider-icon {
-      background: transparent;
-      border: 0;
-    }
-
-    .tracking-rider-icon span {
-      display: block;
-      width: 18px;
-      height: 18px;
-      border-radius: 999px;
-      background: radial-gradient(circle at 30% 30%, #ffffff, #86efac 38%, #16a34a 100%);
-      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45);
-      animation: trackingPulse 1.8s infinite;
-    }
-
-    @keyframes trackingPulse {
-      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45); }
-      70% { box-shadow: 0 0 0 18px rgba(34, 197, 94, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    .map-message {
+      min-height: inherit;
+      display: grid;
+      place-items: center;
+      padding: 2rem;
+      color: var(--muted);
+      text-align: center;
+      background:
+        radial-gradient(circle at 50% 20%, rgba(34, 197, 94, 0.13), transparent 32%),
+        #08111d;
     }
 
     @media (max-width: 991.98px) {
@@ -389,13 +379,11 @@
         width: 100%;
       }
 
-      .result-map,
-      .result-map .leaflet-container {
+      .result-map {
         min-height: 18rem;
       }
 
-      .priority-map .result-map,
-      .priority-map .result-map .leaflet-container {
+      .priority-map .result-map {
         min-height: 22rem;
       }
     }
@@ -484,9 +472,10 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const API_BASE = 'https://api.caplogdeliveries.com';
+    const GOOGLE_MAPS_API_KEY = 'AIzaSyBKphvafROyiHO7vKqTMjAw-guwr_evMUo';
+    const DEFAULT_MAP_CENTER = { lat: 6.5244, lng: 3.3792 };
     const providers = {
       speedaf: 'Speedaf',
       dellyman: 'Dellyman',
@@ -503,8 +492,11 @@
     let map = null;
     let marker = null;
     let trail = null;
+    let pulseCircle = null;
     let trailPoints = [];
     let pollTimer = null;
+    let mapRequestId = 0;
+    let googleMapsLoadPromise = null;
 
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -562,36 +554,76 @@
       window.history.replaceState({}, '', url.toString());
     }
 
+    function ensureGoogleMaps() {
+      if (window.google?.maps) {
+        return Promise.resolve(window.google.maps);
+      }
+
+      if (!googleMapsLoadPromise) {
+        googleMapsLoadPromise = new Promise((resolve, reject) => {
+          const callbackName = '__caplogTrackingGoogleMapsReady';
+          window[callbackName] = () => {
+            const maps = window.google?.maps;
+            delete window[callbackName];
+            if (maps) {
+              resolve(maps);
+            } else {
+              reject(new Error('Google Maps did not initialize.'));
+            }
+          };
+
+          const script = document.createElement('script');
+          script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}&callback=${callbackName}`;
+          script.async = true;
+          script.defer = true;
+          script.onerror = () => {
+            delete window[callbackName];
+            googleMapsLoadPromise = null;
+            reject(new Error('Google Maps failed to load.'));
+          };
+          document.head.appendChild(script);
+        });
+      }
+
+      return googleMapsLoadPromise;
+    }
+
     function renderMap(locationUrl, initialLocation, rider) {
+      const requestId = ++mapRequestId;
       const mapEl = document.getElementById('riderMap');
       const statusTextEl = document.getElementById('statusText');
       const riderStatusEl = document.getElementById('riderStatus');
       const lastUpdatedEl = document.getElementById('lastUpdated');
 
-      if (!mapEl || !window.L) {
+      if (!mapEl) {
         return;
       }
 
-      const riderIcon = L.divIcon({
-        className: 'tracking-rider-icon',
-        html: '<span></span>',
-        iconSize: [20, 20],
-        iconAnchor: [10, 10],
-      });
-
       function ensureMap() {
         if (!map) {
-          map = L.map('riderMap', { zoomControl: true });
-          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: '&copy; OpenStreetMap contributors',
-          }).addTo(map);
-          trail = L.polyline([], {
-            color: '#22c55e',
-            weight: 4,
-            opacity: 0.9,
-          }).addTo(map);
+          const maps = window.google.maps;
+          map = new maps.Map(mapEl, {
+            center: DEFAULT_MAP_CENTER,
+            zoom: 11,
+            clickableIcons: false,
+            fullscreenControl: true,
+            gestureHandling: 'cooperative',
+            mapTypeControl: false,
+            styles: [
+              { featureType: 'poi', stylers: [{ visibility: 'off' }] },
+              { featureType: 'transit.station', stylers: [{ visibility: 'off' }] },
+            ],
+            streetViewControl: false,
+          });
+          trail = new maps.Polyline({
+            map,
+            path: [],
+            strokeColor: '#22c55e',
+            strokeOpacity: 0.9,
+            strokeWeight: 5,
+          });
         }
+
         return map;
       }
 
@@ -610,16 +642,21 @@
         riderStatusEl.textContent = online ? 'Online' : 'Offline';
       }
 
+      function showMapMessage(message) {
+        mapEl.innerHTML = `<div class="map-message">${escapeHtml(message)}</div>`;
+      }
+
       function pushPoint(point) {
         const last = trailPoints[trailPoints.length - 1];
-        if (!last || last[0] !== point[0] || last[1] !== point[1]) {
+        if (!last || last.lat !== point.lat || last.lng !== point.lng) {
           trailPoints.push(point);
           if (trailPoints.length > 20) {
             trailPoints.shift();
           }
         }
+
         if (trail) {
-          trail.setLatLngs(trailPoints);
+          trail.setPath(trailPoints);
         }
       }
 
@@ -629,21 +666,62 @@
           return;
         }
 
-        const point = [Number(location.lat), Number(location.lng)];
+        const point = {
+          lat: Number(location.lat),
+          lng: Number(location.lng),
+        };
+        if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) {
+          setStatus('No recent location updates yet.');
+          return;
+        }
+
+        const maps = window.google.maps;
         const mapInstance = ensureMap();
 
         if (!marker) {
-          marker = L.marker(point, { icon: riderIcon }).addTo(mapInstance);
-          mapInstance.setView(point, 15);
+          marker = new maps.Marker({
+            position: point,
+            map: mapInstance,
+            title: displayValue(rider?.name, 'Delivery rider'),
+            optimized: false,
+            icon: {
+              path: maps.SymbolPath.CIRCLE,
+              scale: 9,
+              fillColor: '#22c55e',
+              fillOpacity: 1,
+              strokeColor: '#ffffff',
+              strokeWeight: 3,
+            },
+          });
+          pulseCircle = new maps.Circle({
+            center: point,
+            map: mapInstance,
+            radius: 85,
+            strokeColor: '#22c55e',
+            strokeOpacity: 0.3,
+            strokeWeight: 2,
+            fillColor: '#22c55e',
+            fillOpacity: 0.12,
+          });
+          mapInstance.setCenter(point);
+          mapInstance.setZoom(15);
         } else {
-          marker.setLatLng(point);
-          mapInstance.panTo(point, { animate: true, duration: 0.5 });
+          marker.setPosition(point);
+          if (pulseCircle) {
+            pulseCircle.setCenter(point);
+          }
+          mapInstance.panTo(point);
+          if (mapInstance.getZoom() < 14) {
+            mapInstance.setZoom(15);
+          }
         }
 
         pushPoint(point);
 
         if (location.t) {
-          lastUpdatedEl.textContent = location.t;
+          if (lastUpdatedEl) {
+            lastUpdatedEl.textContent = location.t;
+          }
           setStatus('Last update: ' + location.t);
         } else {
           setStatus('Location received.');
@@ -651,6 +729,10 @@
       }
 
       async function pollLocation() {
+        if (requestId !== mapRequestId) {
+          return;
+        }
+
         if (!locationUrl) {
           return;
         }
@@ -676,34 +758,64 @@
         }
       }
 
-      setRiderStatus(Boolean(rider?.online));
+      setStatus('Loading Google Maps...');
 
-      if (initialLocation && initialLocation.lat != null && initialLocation.lng != null) {
-        updateMarker(initialLocation);
-      } else {
-        ensureMap().setView([6.5244, 3.3792], 11);
-      }
+      ensureGoogleMaps()
+        .then(() => {
+          if (requestId !== mapRequestId) {
+            return;
+          }
 
-      if (pollTimer) {
-        clearInterval(pollTimer);
-      }
-      pollLocation();
-      pollTimer = setInterval(pollLocation, 5000);
+          setRiderStatus(Boolean(rider?.online));
+
+          if (initialLocation && initialLocation.lat != null && initialLocation.lng != null) {
+            updateMarker(initialLocation);
+          } else {
+            ensureMap();
+            setStatus('No recent location updates yet.');
+          }
+
+          if (pollTimer) {
+            clearInterval(pollTimer);
+          }
+          pollLocation();
+          pollTimer = setInterval(pollLocation, 5000);
+        })
+        .catch(() => {
+          if (requestId !== mapRequestId) {
+            return;
+          }
+
+          setStatus('Google Maps could not load. Please try again shortly.');
+          showMapMessage('Google Maps could not load. Please refresh or try again shortly.');
+        });
     }
 
     function resetMap() {
+      mapRequestId += 1;
+
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
 
-      if (map) {
-        map.remove();
+      if (marker) {
+        marker.setMap(null);
+      }
+      if (trail) {
+        trail.setMap(null);
+      }
+      if (pulseCircle) {
+        pulseCircle.setMap(null);
+      }
+      if (map && window.google?.maps?.event) {
+        window.google.maps.event.clearInstanceListeners(map);
       }
 
       map = null;
       marker = null;
       trail = null;
+      pulseCircle = null;
       trailPoints = [];
     }
 
