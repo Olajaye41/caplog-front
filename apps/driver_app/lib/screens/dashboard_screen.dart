@@ -6,6 +6,7 @@ import 'package:core/api_service.dart';
 import 'package:core/services/polling.dart';
 import 'package:core/services/ringtone_service.dart';
 import 'package:core/theme.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -14,27 +15,37 @@ import 'package:core/utils/fcm_utils.dart';
 
 import '../api_config.dart';
 import '../providers/incoming_offer_notifier.dart';
+import '../services/rider_badge_store.dart';
+import '../services/location_broadcast_service.dart';
 import 'package:core/ui_primitives.dart';
 
-class DriverDashboardScreen extends StatefulWidget {
-  const DriverDashboardScreen({super.key});
+class RiderDashboardScreen extends StatefulWidget {
+  const RiderDashboardScreen({
+    super.key,
+    this.apiClient,
+    this.positionProvider,
+  });
+
+  final ApiClient? apiClient;
+  final Future<Position?> Function()? positionProvider;
 
   @override
-  State<DriverDashboardScreen> createState() => _DriverDashboardScreenState();
+  State<RiderDashboardScreen> createState() => _RiderDashboardScreenState();
 }
 
-class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
+class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
   List<Map<String, dynamic>> _offers = const <Map<String, dynamic>>[];
   bool _loadingOffers = true;
   String? _loadError;
   int? _acceptingId;
-  StreamSubscription<Position>? _positionSub;
   Poller<List<Map<String, dynamic>>>? _offerPoller;
   Position? _lastKnownPosition;
 
   DashboardStats _stats = const DashboardStats();
   bool _loadingStats = true;
+  bool _hasLoadedStats = false;
   String? _statsError;
+  bool? _active;
   bool? _online;
   bool _togglingOnline = false;
   String? _onlineError;
@@ -48,8 +59,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   void initState() {
     super.initState();
     final auth = context.read<AuthStore>();
-    final driver = safeMap(auth.user?['driver']);
-    _online = driver['online'] == true;
+    final rider = safeMap(auth.user?['driver']);
+    _active = rider['active'] == true;
+    _online = rider['online'] == true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_reloadAll());
       unawaited(_startPings());
@@ -87,13 +99,26 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Future<void> _reloadAll() async {
     final auth = context.read<AuthStore>();
     unawaited(FcmUtils.registerToken()); // Ensure token is registered
-    await auth.refreshProfile(baseUrl: apiBase);
-    await _loadStats();
-    await _loadOffers();
+    Future<void> refreshProfile() async {
+      try {
+        await auth.refreshProfile(baseUrl: apiBase);
+      } catch (err) {
+        // Stats and offers have their own retryable states; keep loading them
+        // even when the optional profile refresh is unavailable.
+        debugPrint('dashboard_screen: profile refresh failed: $err');
+      }
+    }
+
+    await Future.wait<void>([
+      refreshProfile(),
+      _loadStats(),
+      _loadOffers(),
+    ]);
     if (!mounted) return;
-    final driver = safeMap(auth.user?['driver']);
+    final rider = safeMap(auth.user?['driver']);
     setState(() {
-      _online = driver['online'] == true;
+      _active = rider['active'] == true;
+      _online = rider['online'] == true;
     });
   }
 
@@ -115,17 +140,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       return;
     }
     unawaited(_startPings());
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final position = await _ensurePosition();
       if (position == null) {
         if (!mounted) return;
         setState(() {
           _loadError = 'Location required to fetch nearby offers.';
-          _offers = const <Map<String, dynamic>>[];
           _loadingOffers = false;
         });
-        _syncOfferRingtone(const <Map<String, dynamic>>[]);
         return;
       }
       final res = await api.get(_offersPath(position));
@@ -140,10 +163,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _loadError = err.toString();
+        _loadError = userFacingError(err);
         _loadingOffers = false;
       });
-      _syncOfferRingtone(const <Map<String, dynamic>>[]);
     }
   }
 
@@ -185,14 +207,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   void _startOfferPolling() {
     if (_offerPoller != null) return;
     final poller = Poller<List<Map<String, dynamic>>>(
-      interval: const Duration(seconds: 6),
+      interval: const Duration(seconds: 8),
       fn: () async {
         final auth = context.read<AuthStore>();
         final token = auth.token;
         if (token == null) return const <Map<String, dynamic>>[];
         final position = await _ensurePosition();
         if (position == null) return const <Map<String, dynamic>>[];
-        final api = ApiClient(baseUrl: apiBase, authToken: token);
+        final api = _apiClient(token);
         final res = await api.get(_offersPath(position));
         return _parseOffers(res);
       },
@@ -222,7 +244,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       });
       return;
     }
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final tripsFuture = api.get('/driver/trips');
       final earningsFuture = api.get('/driver/earnings');
@@ -248,7 +270,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         if (status != 'completed') continue;
         final completedAt = _parseDate(ride['completed_at']);
         if (completedAt == null) continue;
-        final earnings = _driverEarnings(ride);
+        final earnings = _riderEarnings(ride);
         totalRides += 1;
         if (!completedAt.isBefore(todayStart)) {
           todayEarnings += earnings;
@@ -282,68 +304,45 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         );
         _currency = currency;
         _totalTrips = totalRides;
+        _hasLoadedStats = true;
         _loadingStats = false;
       });
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _statsError = err.toString();
+        _statsError = userFacingError(err);
         _loadingStats = false;
       });
     }
   }
 
   Future<void> _startPings() async {
-    if (_positionSub != null) return;
+    if (_lastKnownPosition != null) return;
     try {
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.whileInUse) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        debugPrint('dashboard_screen: location permission not granted');
+      final broadcastService = context.read<LocationBroadcastService?>();
+      if (broadcastService?.currentPosition != null) {
+        _lastKnownPosition = broadcastService!.currentPosition;
         return;
       }
-
-      final locationSettings = _buildLocationSettings();
-      _positionSub = Geolocator.getPositionStream(
-        locationSettings: locationSettings,
-      ).listen((position) async {
-        if (!mounted) return;
-        // Just update local position for fetching nearby offers
-        _lastKnownPosition = position;
-      });
-    } catch (err) {
-      debugPrint('dashboard_screen: unable to start location tracking: $err');
-    }
+      final lastPos = await Geolocator.getLastKnownPosition();
+      if (lastPos != null && mounted) {
+        setState(() => _lastKnownPosition = lastPos);
+      }
+    } catch (_) {}
   }
 
   void _stopPings() {
-    _positionSub?.cancel();
-    _positionSub = null;
-  }
-
-  LocationSettings _buildLocationSettings() {
-    // Simple location settings for local position tracking
-    // Broadcasting is handled by LocationBroadcastService
-    return const LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 10,
-    );
+    // No duplicate stream to cancel; LocationBroadcastService handles lifecycle
   }
 
   Future<void> _acceptOffer(Map<String, dynamic> offer) async {
+    if (_acceptingId != null) return;
     final rideId = offer['id'];
     final parsedId = _readInt(rideId);
     if (parsedId == null) return;
     RingtoneService.stop();
     setState(() => _acceptingId = parsedId);
-    final api =
-        ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
+    final api = _apiClient(context.read<AuthStore>().token);
     try {
       final res = await api.post('/driver/accept', {'ride_id': parsedId});
       if (!mounted) return;
@@ -365,7 +364,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     } catch (err) {
       if (!mounted) return;
       final message = err.toString().toLowerCase().contains('already taken')
-          ? 'This ride was just taken by another driver.'
+          ? 'This delivery was just taken by another rider.'
           : _friendlyError(err.toString());
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
@@ -389,8 +388,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     });
     _syncOfferRingtone(remainingOffers, ringForNewOffers: false);
 
-    final api =
-        ApiClient(baseUrl: apiBase, authToken: context.read<AuthStore>().token);
+    final api = _apiClient(context.read<AuthStore>().token);
     try {
       await api.post('/driver/decline', {'ride_id': id});
       if (mounted) {
@@ -405,7 +403,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   Future<Position?> _ensurePosition() async {
+    if (widget.positionProvider != null) {
+      return widget.positionProvider!();
+    }
     if (_lastKnownPosition != null) return _lastKnownPosition;
+    try {
+      final broadcastService = context.read<LocationBroadcastService?>();
+      if (broadcastService?.currentPosition != null) {
+        _lastKnownPosition = broadcastService!.currentPosition;
+        return _lastKnownPosition;
+      }
+    } catch (_) {}
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       throw 'Location service is OFF. Turn on GPS.';
@@ -423,7 +431,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     }
 
     final position = await Geolocator.getCurrentPosition(
-      desiredAccuracy: LocationAccuracy.low,
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.low,
+      ),
     );
     _lastKnownPosition = position;
     return position;
@@ -435,6 +445,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     final lng = position.longitude.toStringAsFixed(6);
     return '/driver/offers?lat=$lat&lng=$lng';
   }
+
+  ApiClient _apiClient(String? token) =>
+      widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
 
   String _friendlyError(String raw) {
     final lower = raw.toLowerCase();
@@ -448,15 +461,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           (route) => false,
         );
       });
-      return 'Please complete driver onboarding to continue.';
+      return 'Please complete rider onboarding to continue.';
     }
     return 'Failed to accept ride: $raw';
   }
 
   String get _onboardingStatus {
     final auth = context.read<AuthStore>();
-    final driver = safeMap(auth.user?['driver']);
-    return (driver['onboarding_status'] ?? 'pending_profile').toString();
+    final rider = safeMap(auth.user?['driver']);
+    return (rider['onboarding_status'] ?? 'pending_profile').toString();
   }
 
   bool get _canGoOnline => _onboardingStatus == 'approved';
@@ -469,20 +482,40 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       return;
     }
 
-    final previous = _online ?? false;
+    final prevActive = _active ?? false;
+    final prevOnline = _online ?? false;
     final authStore = context.read<AuthStore>();
     setState(() {
-      _online = value;
+      _active = value;
+      _online = value ? _online : false;
       _togglingOnline = true;
       _onlineError = null;
     });
+
+    // Immediately inform location broadcast service
+    try {
+      context.read<LocationBroadcastService>().setActive(value);
+    } catch (_) {}
+
     final api = ApiService(token: authStore.token);
     try {
-      await api.post('driver/online', {'online': value});
+      await api.post('driver/online', {'active': value, 'online': value});
       await authStore.refreshProfile(baseUrl: ApiService.baseUrl);
+      if (!mounted) return;
+      final rider = safeMap(authStore.user?['driver']);
+      setState(() {
+        _active = rider['active'] == true;
+        _online = rider['online'] == true;
+      });
     } catch (err) {
       if (!mounted) return;
-      setState(() => _online = previous);
+      setState(() {
+        _active = prevActive;
+        _online = prevOnline;
+      });
+      try {
+        context.read<LocationBroadcastService>().setActive(prevActive);
+      } catch (_) {}
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Unable to update status: $err')),
       );
@@ -498,22 +531,27 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     final auth = context.watch<AuthStore>();
     final user = auth.user ?? <String, dynamic>{};
     final profile = safeMap(user['profile']);
-    final driver = safeMap(user['driver']);
+    final rider = safeMap(user['driver']);
     final name =
-        (profile['full_name'] ?? user['name'] ?? 'Driver').toString().trim();
-    final rating = _readDouble(driver['rating']) ?? 4.9;
+        (profile['full_name'] ?? user['name'] ?? 'Rider').toString().trim();
+    final rating = _readDouble(rider['rating']) ?? 0;
     final trips = _totalTrips;
-    final isOnline = _online ?? true;
+    final isActive = _active ?? (rider['active'] == true);
+    final isOnline = _online ?? (rider['online'] == true);
     final canGoOnline = _canGoOnline;
+
+    final headerSubtitle = !isActive
+        ? 'You are currently Offline'
+        : (isOnline
+            ? 'You are currently Online'
+            : 'Offline (Waiting for GPS/network)');
 
     return ResponsiveScaffold(
       body: Column(
         children: [
           PremiumHeader(
-            title: 'Driver Dashboard',
-            subtitle: _online == true
-                ? 'You are currently Online'
-                : 'You are currently Offline',
+            title: 'Rider Dashboard',
+            subtitle: headerSubtitle,
             onBack: null,
             actions: [
               IconButton(
@@ -521,23 +559,75 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 icon: const Icon(Icons.refresh_rounded, color: Colors.white),
                 tooltip: 'Refresh',
               ),
-              IconButton(
-                onPressed: () => Navigator.pushNamed(context, '/menu'),
-                icon: const Icon(Icons.menu_rounded, color: Colors.white),
-                tooltip: 'Menu',
+              Consumer<RiderBadgeStore>(
+                builder: (context, badgeStore, _) {
+                  final unread = badgeStore.unreadNotifications;
+                  return IconButton(
+                    onPressed: () => Navigator.pushNamed(context, '/notifications'),
+                    icon: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        const Icon(Icons.notifications_outlined, color: Colors.white),
+                        if (unread > 0)
+                          Positioned(
+                            right: -2,
+                            top: -2,
+                            child: Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: const BoxDecoration(
+                                color: AppTheme.accent,
+                                shape: BoxShape.circle,
+                              ),
+                              constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
+                              child: Center(
+                                child: Text(
+                                  unread > 99 ? '99+' : '$unread',
+                                  style: const TextStyle(
+                                    color: AppTheme.primary,
+                                    fontSize: 8,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    tooltip: 'Notifications',
+                  );
+                },
               ),
             ],
             bottom: SlideUpItem(
               index: 0,
-              child: _DashboardHeader(
-                name: name,
-                trips: trips,
-                rating: rating,
-                isOnline: isOnline,
-                toggling: _togglingOnline,
-                canGoOnline: canGoOnline,
-                error: _onlineError,
-                onToggle: _toggleOnline,
+              child: Builder(
+                builder: (context) {
+                  final broadcastService = context.watch<LocationBroadcastService?>();
+                  final permError = (isActive || isOnline) ? broadcastService?.permissionError : null;
+                  final effectiveError = _onlineError ?? permError;
+                  final isPermForever = broadcastService?.isPermissionDeniedForever ?? false;
+                  return _DashboardHeader(
+                    name: name,
+                    trips: trips,
+                    rating: rating,
+                    isActive: isActive,
+                    isOnline: isOnline,
+                    toggling: _togglingOnline,
+                    canGoOnline: canGoOnline,
+                    error: effectiveError,
+                    fixErrorLabel: permError != null ? (isPermForever ? 'Settings' : 'Grant') : null,
+                    onFixError: permError != null
+                        ? () {
+                            if (isPermForever) {
+                              broadcastService?.openSettings();
+                            } else {
+                              broadcastService?.retryPermissions();
+                            }
+                          }
+                        : null,
+                    onToggle: _toggleOnline,
+                  );
+                },
               ),
             ),
           ),
@@ -585,42 +675,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     );
   }
 
-  Widget _buildBrandHeader() {
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: AppTheme.primary,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Icon(Icons.local_shipping_rounded,
-              color: Colors.white, size: 20),
-        ),
-        const SizedBox(width: 12),
-        const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'CAPLOG FOR DRIVERS',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                fontSize: 18,
-                letterSpacing: -0.5,
-              ),
-            ),
-            Text(
-              'Professional Delivery Partner',
-              style: TextStyle(color: AppTheme.muted, fontSize: 12),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
   Widget _buildStatsSection() {
-    if (_loadingStats) {
+    if (_loadingStats && !_hasLoadedStats) {
       return Column(
         children: [
           ShimmerLoader(height: 130, radius: AppTheme.rLg),
@@ -635,27 +691,22 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         ],
       );
     }
-    if (_statsError != null) {
+    if (_statsError != null && !_hasLoadedStats) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Unable to load stats.',
-            style: Theme.of(context)
-                .textTheme
-                .bodyMedium
-                ?.copyWith(color: AppTheme.muted),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: () => unawaited(_loadStats()),
-            child: const Text('Retry'),
+          NetworkErrorNotice(
+            message: _statsError!,
+            onRetry: () => unawaited(_loadStats()),
+            onSignIn: isAuthError(_statsError)
+                ? () => Navigator.pushNamed(context, '/login')
+                : null,
           ),
         ],
       );
     }
 
-    return LayoutBuilder(
+    final content = LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth > 550;
 
@@ -663,11 +714,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           width: double.infinity,
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            color: AppTheme.tertiary,
+            color: AppTheme.secondary,
             borderRadius: BorderRadius.circular(28),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.2),
+                color: Colors.black.withValues(alpha: 0.2),
                 blurRadius: 15,
                 offset: const Offset(0, 8),
               ),
@@ -682,10 +733,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: AppTheme.primary.withOpacity(0.2),
+                      color: AppTheme.primary.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(14),
-                      border:
-                          Border.all(color: AppTheme.primary.withOpacity(0.3)),
+                      border: Border.all(
+                          color: AppTheme.primary.withValues(alpha: 0.3)),
                     ),
                     child: const Icon(Icons.account_balance_wallet_rounded,
                         color: AppTheme.primary, size: 24),
@@ -730,7 +781,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         ? 'Your earnings are growing today!'
                         : 'Go online to start earning',
                     style: TextStyle(
-                      color: Colors.white.withOpacity(0.7),
+                      color: Colors.white.withValues(alpha: 0.7),
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                     ),
@@ -745,7 +796,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           label: 'Total Deliveries',
           value: _stats.todayRides.toString(),
           icon: Icons.inventory_2_rounded,
-          accentColor: const Color(0xFF818CF8),
+          accentColor: AppTheme.primary,
           subtitle: 'Today',
         );
 
@@ -753,7 +804,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           label: 'Hours Active',
           value: '${_stats.hoursOnline.toStringAsFixed(1)}h',
           icon: Icons.vibration_rounded,
-          accentColor: const Color(0xFFFBBF24),
+          accentColor: AppTheme.accent,
           subtitle: 'Current session',
         );
 
@@ -794,10 +845,25 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         );
       },
     );
+    if (_statsError == null) return content;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        NetworkErrorNotice(
+          message: _statsError!,
+          stale: true,
+          onRetry: () => unawaited(_loadStats()),
+          onSignIn: isAuthError(_statsError)
+              ? () => Navigator.pushNamed(context, '/login')
+              : null,
+        ),
+        const SizedBox(height: 12),
+        content,
+      ],
+    );
   }
 
   Widget _buildOffersSection() {
-    final theme = Theme.of(context);
     final header = SlideUpItem(
       index: 4,
       child: Row(
@@ -822,51 +888,52 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       const SizedBox(height: 12),
     ];
 
-    if (_loadingOffers) {
+    if (_loadingOffers && _offers.isEmpty) {
       children.addAll([
         ShimmerLoader(height: 160, radius: AppTheme.rLg),
         const SizedBox(height: 12),
         ShimmerLoader(height: 160, radius: AppTheme.rLg),
       ]);
-    } else if (_loadError != null) {
-      children.addAll([
-        Text(
-          _loadError!,
-          style: theme.textTheme.bodyMedium?.copyWith(color: AppTheme.muted),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton(
-          onPressed: () => unawaited(_loadOffers()),
-          child: const Text('Retry'),
-        ),
-      ]);
-    } else if (_offers.isEmpty) {
-      children.add(
-        SurfaceCard(
-          padding: const EdgeInsets.all(18),
-          child: const Text(
-            'No offers right now. Stay online to receive new deliveries.',
-            style: TextStyle(color: AppTheme.muted),
-          ),
-        ),
-      );
     } else {
-      for (var i = 0; i < _offers.length; i++) {
-        final offer = _offers[i];
-        children.add(Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: SlideUpItem(
-            index: 5 + i,
-            child: _RideOfferCard(
-              offer: offer,
-              currency: _currency,
-              isProcessing: _acceptingId == _readInt(offer['id']),
-              onAccept: () => _acceptOffer(offer),
-              onDecline: () => _declineOffer(offer),
-              onExpired: () => unawaited(_loadOffers()),
+      if (_loadError != null) {
+        children.add(NetworkErrorNotice(
+          message: _loadError!,
+          stale: _offers.isNotEmpty,
+          onRetry: () => unawaited(_loadOffers()),
+          onSignIn: isAuthError(_loadError)
+              ? () => Navigator.pushNamed(context, '/login')
+              : null,
+        ));
+        children.add(const SizedBox(height: 12));
+      }
+      if (_offers.isEmpty && _loadError == null) {
+        children.add(
+          SurfaceCard(
+            padding: const EdgeInsets.all(18),
+            child: const Text(
+              'No offers right now. Stay online to receive new deliveries.',
+              style: TextStyle(color: AppTheme.muted),
             ),
           ),
-        ));
+        );
+      } else {
+        for (var i = 0; i < _offers.length; i++) {
+          final offer = _offers[i];
+          children.add(Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: SlideUpItem(
+              index: 5 + i,
+              child: _RideOfferCard(
+                offer: offer,
+                currency: _currency,
+                isProcessing: _acceptingId == _readInt(offer['id']),
+                onAccept: () => _acceptOffer(offer),
+                onDecline: () => _declineOffer(offer),
+                onExpired: () => unawaited(_loadOffers()),
+              ),
+            ),
+          ));
+        }
       }
     }
 
@@ -878,14 +945,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
   Widget _buildWeekSection() {
     final auth = context.read<AuthStore>();
-    final driver = safeMap(auth.user?['driver']);
-    final rating = _readDouble(driver['rating']) ?? 0;
+    final rider = safeMap(auth.user?['driver']);
+    final rating = _readDouble(rider['rating']) ?? 0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth > 550;
 
-        if (_loadingStats) {
+        if (_loadingStats && !_hasLoadedStats) {
           return SurfaceCard(
             padding: const EdgeInsets.all(20),
             child: const Padding(
@@ -893,6 +960,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               child: Center(child: CircularProgressIndicator()),
             ),
           );
+        }
+
+        if (_statsError != null && !_hasLoadedStats) {
+          return const SizedBox.shrink();
         }
 
         final revenueRow = _LabeledRow(
@@ -911,7 +982,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
         final ratingRow = _LabeledRow(
           icon: Icons.stars_rounded,
-          label: 'Driver Rating',
+          label: 'Rider Rating',
           value: rating == 0 ? '--' : rating.toStringAsFixed(1),
           color: AppTheme.accent,
         );
@@ -976,20 +1047,26 @@ class _DashboardHeader extends StatelessWidget {
   final String name;
   final int trips;
   final double rating;
+  final bool isActive;
   final bool isOnline;
   final bool toggling;
   final bool canGoOnline;
   final String? error;
+  final String? fixErrorLabel;
+  final VoidCallback? onFixError;
   final ValueChanged<bool> onToggle;
 
   const _DashboardHeader({
     required this.name,
     required this.trips,
     required this.rating,
+    required this.isActive,
     required this.isOnline,
     required this.toggling,
     required this.canGoOnline,
     required this.error,
+    this.fixErrorLabel,
+    this.onFixError,
     required this.onToggle,
   });
 
@@ -1003,7 +1080,7 @@ class _DashboardHeader extends StatelessWidget {
           children: [
             CircleAvatar(
               radius: 28,
-              backgroundColor: AppTheme.primary.withOpacity(0.1),
+              backgroundColor: AppTheme.primary.withValues(alpha: 0.1),
               child: Text(
                 _initials(name),
                 style: const TextStyle(
@@ -1047,7 +1124,7 @@ class _DashboardHeader extends StatelessWidget {
                       color: Color(0xFFF59E0B), size: 18),
                   const SizedBox(width: 4),
                   Text(
-                    rating.toStringAsFixed(1),
+                    rating == 0 ? 'New' : rating.toStringAsFixed(1),
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       color: Color(0xFFB45309),
@@ -1059,21 +1136,39 @@ class _DashboardHeader extends StatelessWidget {
           ],
         );
 
+        final statusBgColor = !isActive
+            ? AppTheme.surfaceVariant
+            : (isOnline
+                ? AppTheme.primary.withValues(alpha: 0.12)
+                : const Color(0xFFFEF3C7));
+
+        final statusIconColor = !isActive
+            ? AppTheme.muted
+            : (isOnline ? AppTheme.primary : const Color(0xFFD97706));
+
+        final statusIconData = !isActive
+            ? Icons.power_settings_new_rounded
+            : (isOnline ? Icons.navigation_rounded : Icons.location_off_rounded);
+
+        final statusTitle = (isActive && isOnline) ? 'You are online' : 'You are offline';
+
+        final statusSubtitle = !canGoOnline
+            ? 'Account under review.'
+            : (!isActive
+                ? 'Go online to receive rides'
+                : (isOnline ? 'Ready for rides' : 'Waiting for GPS or network connection'));
+
         final statusView = Row(
           children: [
             Container(
               decoration: BoxDecoration(
-                color: isOnline
-                    ? AppTheme.primary.withOpacity(0.12)
-                    : AppTheme.surfaceVariant,
+                color: statusBgColor,
                 borderRadius: BorderRadius.circular(16),
               ),
               padding: const EdgeInsets.all(12),
               child: Icon(
-                isOnline
-                    ? Icons.navigation_rounded
-                    : Icons.power_settings_new_rounded,
-                color: isOnline ? AppTheme.primary : AppTheme.muted,
+                statusIconData,
+                color: statusIconColor,
               ),
             ),
             const SizedBox(width: 14),
@@ -1083,34 +1178,25 @@ class _DashboardHeader extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
-                    isOnline ? 'You are online' : 'You are offline',
+                    statusTitle,
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 16,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  if (!canGoOnline)
-                    const Text(
-                      'Account under review.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppTheme.warning,
-                      ),
-                    )
-                  else
-                    Text(
-                      isOnline
-                          ? 'Ready for rides'
-                          : 'Go online to receive rides',
-                      style: const TextStyle(color: AppTheme.muted),
+                  Text(
+                    statusSubtitle,
+                    style: TextStyle(
+                      color: (!isActive || isOnline) ? AppTheme.muted : const Color(0xFFD97706),
                     ),
+                  ),
                 ],
               ),
             ),
             Switch.adaptive(
-              value: isOnline,
-              activeColor: AppTheme.primary,
+              value: isActive,
+              activeThumbColor: isOnline ? AppTheme.primary : const Color(0xFFD97706),
               onChanged:
                   (!canGoOnline || toggling) ? null : (val) => onToggle(val),
             ),
@@ -1137,6 +1223,26 @@ class _DashboardHeader extends StatelessWidget {
                             color: AppTheme.error, fontSize: 13),
                       ),
                     ),
+                    if (onFixError != null) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: onFixError,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          backgroundColor: AppTheme.error.withValues(alpha: 0.1),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          fixErrorLabel ?? 'Fix',
+                          style: const TextStyle(
+                            color: AppTheme.error,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               )
@@ -1204,7 +1310,7 @@ class _DashboardStatCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
+            color: Colors.black.withValues(alpha: 0.04),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -1235,7 +1341,7 @@ class _DashboardStatCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: accent.withOpacity(0.1),
+                          color: accent.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Icon(icon, color: accent, size: 18),
@@ -1273,7 +1379,7 @@ class _DashboardStatCard extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w500,
-                            color: accent.withOpacity(0.8),
+                            color: accent.withValues(alpha: 0.8),
                           ),
                         ),
                       ],
@@ -1289,7 +1395,8 @@ class _DashboardStatCard extends StatelessWidget {
   }
 }
 
-class _RideOfferCard extends StatefulWidget {
+@visibleForTesting
+class RideOfferCard extends StatefulWidget {
   final Map<String, dynamic> offer;
   final String currency;
   final bool isProcessing;
@@ -1297,7 +1404,8 @@ class _RideOfferCard extends StatefulWidget {
   final VoidCallback onDecline;
   final VoidCallback onExpired;
 
-  const _RideOfferCard({
+  const RideOfferCard({
+    super.key,
     required this.offer,
     required this.currency,
     required this.isProcessing,
@@ -1307,10 +1415,12 @@ class _RideOfferCard extends StatefulWidget {
   });
 
   @override
-  State<_RideOfferCard> createState() => _RideOfferCardState();
+  State<RideOfferCard> createState() => _RideOfferCardState();
 }
 
-class _RideOfferCardState extends State<_RideOfferCard> {
+typedef _RideOfferCard = RideOfferCard;
+
+class _RideOfferCardState extends State<RideOfferCard> {
   Timer? _countdownTimer;
   late int _remainingSeconds;
   bool _expiredNotified = false;
@@ -1367,9 +1477,12 @@ class _RideOfferCardState extends State<_RideOfferCard> {
   @override
   Widget build(BuildContext context) {
     final offer = widget.offer;
+    final isMerchantOrder = offer['is_merchant_order'] == true;
+    final merchantName = (offer['merchant_name'] ?? 'Merchant').toString();
+    final merchantAddress = (offer['merchant_address'] ?? '').toString();
     final passenger = safeMap(offer['passenger']);
-    final passengerName = (passenger['name'] ?? 'Passenger').toString();
-    final passengerRating = _readDouble(passenger['rating']) ?? 4.8;
+    final passengerName = (passenger['name'] ?? 'Customer').toString();
+    final passengerRating = _readDouble(passenger['rating']);
     final pickup = (offer['pickup_address'] ?? 'Unknown pickup').toString();
     final dropoff =
         (offer['dropoff_address'] ?? 'Unknown destination').toString();
@@ -1386,6 +1499,12 @@ class _RideOfferCardState extends State<_RideOfferCard> {
     final deliveryInstructions =
         (offer['delivery_instructions'] ?? '').toString().trim();
     final roundTrip = offer['round_trip'] == true;
+    final isReadyImmediately = packageDescription
+            .toUpperCase()
+            .contains('READY IMMEDIATELY') ||
+        packageDescription.toLowerCase().contains('no prep wait') ||
+        offer['is_ready_immediately'] == true ||
+        offer['requires_prep'] == false;
 
     final recipientParts = <String>[];
     if (recipientName.isNotEmpty) recipientParts.add(recipientName);
@@ -1470,6 +1589,34 @@ class _RideOfferCardState extends State<_RideOfferCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (isReadyImmediately) ...[
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppTheme.success.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                          color: AppTheme.success.withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: const [
+                        Icon(Icons.bolt_rounded, size: 16, color: AppTheme.success),
+                        SizedBox(width: 6),
+                        Text(
+                          'Immediate Pickup • No Kitchen Wait',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.success,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (roundTrip) ...[
                   Container(
                     padding:
@@ -1529,51 +1676,103 @@ class _RideOfferCardState extends State<_RideOfferCard> {
                   ),
                   const SizedBox(height: 20),
                 ],
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: AppTheme.surfaceVariant,
-                      child: Text(
-                        _initials(passengerName),
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 13),
-                      ),
+                if (isMerchantOrder) ...[
+                  Text(
+                    'Merchant',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      color: AppTheme.muted,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            passengerName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
-                            ),
-                          ),
-                          Row(
-                            children: [
-                              const Icon(Icons.star_rounded,
-                                  color: Color(0xFFF59E0B), size: 14),
-                              const SizedBox(width: 4),
-                              Text(
-                                passengerRating.toStringAsFixed(1),
-                                style: const TextStyle(
-                                    color: AppTheme.muted, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceVariant,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.store_rounded, size: 20, color: AppTheme.primary),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              merchantName,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
                               ),
-                            ],
-                          ),
-                        ],
+                            ),
+                            if (merchantAddress.isNotEmpty)
+                              Text(
+                                merchantAddress,
+                                style: const TextStyle(
+                                  color: AppTheme.muted,
+                                  fontSize: 13,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ] else ...[
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 20,
+                        backgroundColor: AppTheme.surfaceVariant,
+                        child: Text(
+                          _initials(passengerName),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 13),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              passengerName,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                const Icon(Icons.star_rounded,
+                                    color: Color(0xFFF59E0B), size: 14),
+                                const SizedBox(width: 4),
+                                Text(
+                                  passengerRating == null
+                                      ? 'New customer'
+                                      : passengerRating.toStringAsFixed(1),
+                                  style: const TextStyle(
+                                      color: AppTheme.muted, fontSize: 13),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 _RideStopTile(
                   icon: Icons.my_location_rounded,
-                  label: 'Pickup',
-                  value: pickup,
+                  label: isMerchantOrder ? 'Merchant' : 'Pickup',
+                  value: isMerchantOrder ? merchantAddress : pickup,
                   color: AppTheme.primary,
                 ),
                 const SizedBox(height: 8),
@@ -1919,7 +2118,7 @@ double? _readDouble(dynamic value) {
   return null;
 }
 
-double _driverEarnings(Map<String, dynamic> ride) {
+double _riderEarnings(Map<String, dynamic> ride) {
   final explicit = _readDouble(ride['estimated_earnings']);
   if (explicit != null) return explicit;
   final fare = _readDouble(ride['fare']) ?? 0;

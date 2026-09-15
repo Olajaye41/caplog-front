@@ -4,17 +4,24 @@ import 'package:core/models/merchant_order.dart';
 import 'package:core/services/polling.dart';
 import 'package:core/socket_service.dart';
 import '../api_config.dart';
+import '../services/merchant_badge_store.dart';
 
 class OrderQueueProvider extends ChangeNotifier {
   String _token;
   int _merchantId;
+  MerchantBadgeStore? _badgeStore;
 
-  void updateAuth(String token, int merchantId) {
+  void updateAuth(String token, int merchantId, [MerchantBadgeStore? badgeStore]) {
     final changed = _token != token || _merchantId != merchantId;
     _token = token;
     _merchantId = merchantId;
+    if (badgeStore != null) {
+      _badgeStore = badgeStore;
+      _badgeStore?.setPendingOrders(_pendingOrders.length);
+    }
     if (changed && token.isNotEmpty && merchantId != 0) {
-      debugPrint('[OrderQueue] Auth updated — starting poller for merchant $merchantId');
+      debugPrint(
+          '[OrderQueue] Auth updated — starting poller for merchant $merchantId');
       _poller.start(runImmediately: true);
       _subscribeToSocket();
     }
@@ -22,16 +29,22 @@ class OrderQueueProvider extends ChangeNotifier {
 
   List<MerchantOrder> _pendingOrders = [];
   List<MerchantOrder> _preparingOrders = [];
-  bool _isLoading = false;
+  List<MerchantOrder> _readyOrders = [];
+  final Set<int> _confirmingOrderIds = <int>{};
+  final bool _isLoading = false;
+  String? _lastFetchError;
   late Poller<Map<String, List<MerchantOrder>>> _poller;
 
-  OrderQueueProvider(this._token, this._merchantId) {
+  OrderQueueProvider(this._token, this._merchantId, [this._badgeStore]) {
     _poller = Poller(
       fn: _fetchOrders,
       interval: const Duration(seconds: 15),
       onData: (data) {
         _pendingOrders = data['pending'] ?? [];
         _preparingOrders = data['preparing'] ?? [];
+        _readyOrders = data['ready'] ?? [];
+        _lastFetchError = null;
+        _badgeStore?.setPendingOrders(_pendingOrders.length);
         notifyListeners();
       },
     );
@@ -39,7 +52,9 @@ class OrderQueueProvider extends ChangeNotifier {
 
   List<MerchantOrder> get pendingOrders => _pendingOrders;
   List<MerchantOrder> get preparingOrders => _preparingOrders;
+  List<MerchantOrder> get readyOrders => _readyOrders;
   bool get isLoading => _isLoading;
+  bool isConfirming(int orderId) => _confirmingOrderIds.contains(orderId);
 
   void init() {
     if (_token.isEmpty || _merchantId == 0) {
@@ -78,20 +93,30 @@ class OrderQueueProvider extends ChangeNotifier {
           .whereType<MerchantOrder>()
           .toList();
 
-      debugPrint('[OrderQueue] Fetched ${allOrders.length} orders (pending: ${allOrders.where((o) => o.status == MerchantOrderStatus.pending).length})');
+      debugPrint(
+          '[OrderQueue] Fetched ${allOrders.length} orders (pending: ${allOrders.where((o) => o.status == MerchantOrderStatus.pending).length})');
 
       return {
-        'pending': allOrders.where((o) => o.status == MerchantOrderStatus.pending).toList(),
-        'preparing': allOrders.where((o) =>
-          o.status == MerchantOrderStatus.confirmed ||
-          o.status == MerchantOrderStatus.preparing
-        ).toList(),
+        'pending': allOrders
+            .where((o) => o.status == MerchantOrderStatus.pending)
+            .toList(),
+        'preparing': allOrders
+            .where((o) =>
+                o.status == MerchantOrderStatus.confirmed ||
+                o.status == MerchantOrderStatus.preparing)
+            .toList(),
+        'ready': allOrders
+            .where((o) => o.status == MerchantOrderStatus.readyForPickup)
+            .toList(),
       };
     } catch (e, st) {
+      _lastFetchError = e.toString();
       debugPrint('[OrderQueue] Fetch error: $e\n$st');
-      return {'pending': [], 'preparing': []};
+      return {'pending': [], 'preparing': [], 'ready': []};
     }
   }
+
+  String? get lastFetchError => _lastFetchError;
 
   void refresh() {
     if (_token.isEmpty || _merchantId == 0) return;
@@ -99,7 +124,8 @@ class OrderQueueProvider extends ChangeNotifier {
   }
 
   Future<void> _subscribeToSocket() async {
-    await SocketService.I.subscribePrivate('merchant.$_merchantId', (event, data) {
+    await SocketService.I.subscribePrivate('merchant.$_merchantId',
+        (event, data) {
       if (event == 'NewOrder' || event == 'OrderUpdated') {
         refresh();
       }
@@ -111,6 +137,9 @@ class OrderQueueProvider extends ChangeNotifier {
   }
 
   Future<void> confirmOrder(int orderId, int prepMinutes) async {
+    if (_confirmingOrderIds.contains(orderId)) return;
+    _confirmingOrderIds.add(orderId);
+    notifyListeners();
     try {
       final api = ApiClient(baseUrl: apiBase, authToken: _token);
       await api.post('/merchant/orders/$orderId/confirm', {
@@ -120,6 +149,9 @@ class OrderQueueProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('Error confirming order: $e');
       rethrow;
+    } finally {
+      _confirmingOrderIds.remove(orderId);
+      notifyListeners();
     }
   }
 
@@ -127,7 +159,8 @@ class OrderQueueProvider extends ChangeNotifier {
     try {
       final api = ApiClient(baseUrl: apiBase, authToken: _token);
       await api.post('/merchant/orders/$orderId/decline', {});
-      _pendingOrders = _pendingOrders.where((order) => order.id != orderId).toList();
+      _pendingOrders =
+          _pendingOrders.where((order) => order.id != orderId).toList();
       notifyListeners();
       refresh();
     } catch (e) {
@@ -151,6 +184,20 @@ class OrderQueueProvider extends ChangeNotifier {
       refresh();
     } catch (e) {
       debugPrint('Error marking order ready: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> reviewPrescription(int orderId, String status, {String? notes}) async {
+    try {
+      final api = ApiClient(baseUrl: apiBase, authToken: _token);
+      await api.post('/merchant/orders/$orderId/prescription-review', {
+        'status': status,
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+      });
+      refresh();
+    } catch (e) {
+      debugPrint('Error reviewing prescription: $e');
       rethrow;
     }
   }

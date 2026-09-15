@@ -5,6 +5,7 @@ import 'package:core/ui_primitives.dart';
 import 'package:core/models/merchant_order.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../providers/order_queue_provider.dart';
+import '../widgets/order_action_sheets.dart';
 
 class OrderQueueScreen extends StatelessWidget {
   final bool isEmbedded;
@@ -13,7 +14,7 @@ class OrderQueueScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Column(
         children: [
           if (!isEmbedded)
@@ -24,7 +25,8 @@ class OrderQueueScreen extends StatelessWidget {
               actions: [
                 IconButton(
                   tooltip: 'Order history',
-                  onPressed: () => Navigator.pushNamed(context, '/order-history'),
+                  onPressed: () =>
+                      Navigator.pushNamed(context, '/order-history'),
                   icon: const Icon(Icons.history_rounded, color: Colors.white),
                 ),
               ],
@@ -33,7 +35,7 @@ class OrderQueueScreen extends StatelessWidget {
             padding: EdgeInsets.fromLTRB(20, isEmbedded ? 0 : 20, 20, 16),
             child: Container(
               decoration: BoxDecoration(
-                color: AppTheme.surfaceVariant.withOpacity(0.5),
+                color: AppTheme.surfaceVariant.withValues(alpha: 0.5),
                 borderRadius: BorderRadius.circular(AppTheme.rMd),
               ),
               child: TabBar(
@@ -46,20 +48,24 @@ class OrderQueueScreen extends StatelessWidget {
                   boxShadow: AppTheme.shadowSm,
                 ),
                 dividerColor: Colors.transparent,
-                labelStyle: GoogleFonts.inter(fontWeight: FontWeight.w800, fontSize: 13),
-                unselectedLabelStyle: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
+                labelStyle: GoogleFonts.inter(
+                    fontWeight: FontWeight.w800, fontSize: 13),
+                unselectedLabelStyle: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600, fontSize: 13),
                 tabs: const [
                   Tab(text: 'Incoming'),
                   Tab(text: 'Preparing'),
+                  Tab(text: 'Ready for Pickup'),
                 ],
               ),
             ),
           ),
-          Expanded(
+          const Expanded(
             child: TabBarView(
               children: [
                 _OrderList(status: 'pending'),
                 _OrderList(status: 'preparing'),
+                _OrderList(status: 'ready'),
               ],
             ),
           ),
@@ -76,43 +82,69 @@ class _OrderList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<OrderQueueProvider>();
-    final orders = status == 'pending' ? provider.pendingOrders : provider.preparingOrders;
+    final orders = status == 'pending'
+        ? provider.pendingOrders
+        : (status == 'preparing'
+            ? provider.preparingOrders
+            : provider.readyOrders);
 
     if (orders.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            BounceIn(
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: AppTheme.primarySoft,
-                  shape: BoxShape.circle,
+      return RefreshIndicator(
+        onRefresh: () async {
+          context.read<OrderQueueProvider>().refresh();
+        },
+        color: AppTheme.primary,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 60),
+            alignment: Alignment.center,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                BounceIn(
+                  child: Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: const BoxDecoration(
+                      color: AppTheme.primarySoft,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.receipt_long_rounded,
+                        size: 48, color: AppTheme.primary.withValues(alpha: 0.5)),
+                  ),
                 ),
-                child: Icon(Icons.receipt_long_rounded, size: 48, color: AppTheme.primary.withOpacity(0.5)),
-              ),
+                const SizedBox(height: 24),
+                Text(
+                  'No $status orders',
+                  style: GoogleFonts.inter(
+                      color: AppTheme.muted,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500),
+                ),
+              ],
             ),
-            const SizedBox(height: 24),
-            Text(
-              'No $status orders',
-              style: GoogleFonts.inter(color: AppTheme.muted, fontSize: 16, fontWeight: FontWeight.w500),
-            ),
-          ],
+          ),
         ),
       );
     }
 
-    return ListView.builder(
-      padding: EdgeInsets.zero,
-      itemCount: orders.length,
-      itemBuilder: (context, index) {
-        final order = orders[index];
-        return SlideUpItem(
-          index: index,
-          child: _OrderCard(order: order),
-        );
+    return RefreshIndicator(
+      onRefresh: () async {
+        context.read<OrderQueueProvider>().refresh();
       },
+      color: AppTheme.primary,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(0, 4, 0, 32),
+        itemCount: orders.length,
+        itemBuilder: (context, index) {
+          final order = orders[index];
+          return SlideUpItem(
+            index: index,
+            child: _OrderCard(order: order),
+          );
+        },
+      ),
     );
   }
 }
@@ -128,7 +160,8 @@ class _OrderCard extends StatelessWidget {
     return SurfaceCard(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(20),
-      onTap: () => Navigator.pushNamed(context, '/order-detail', arguments: order),
+      onTap: () =>
+          Navigator.pushNamed(context, '/order-detail', arguments: order),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -140,17 +173,26 @@ class _OrderCard extends StatelessWidget {
                 children: [
                   Text(
                     'Order #${order.id}',
-                    style: GoogleFonts.inter(fontWeight: FontWeight.w800, fontSize: 18, letterSpacing: -0.5),
+                    style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 18,
+                        letterSpacing: -0.5),
                   ),
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      Icon(Icons.access_time_rounded, size: 14, color: timeElapsed > 15 ? AppTheme.error : AppTheme.warning),
+                      Icon(Icons.access_time_rounded,
+                          size: 14,
+                          color: timeElapsed > 15
+                              ? AppTheme.error
+                              : AppTheme.warning),
                       const SizedBox(width: 6),
                       Text(
                         '$timeElapsed min ago',
                         style: GoogleFonts.inter(
-                          color: timeElapsed > 15 ? AppTheme.error : AppTheme.warning,
+                          color: timeElapsed > 15
+                              ? AppTheme.error
+                              : AppTheme.warning,
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
@@ -161,17 +203,23 @@ class _OrderCard extends StatelessWidget {
               ),
               StatusPill(
                 label: order.status.name.toUpperCase(),
-                background: order.status == MerchantOrderStatus.pending ? AppTheme.infoLight : AppTheme.warningLight,
-                foreground: order.status == MerchantOrderStatus.pending ? AppTheme.info : AppTheme.warning,
+                background: order.status == MerchantOrderStatus.pending
+                    ? AppTheme.infoLight
+                    : AppTheme.warningLight,
+                foreground: order.status == MerchantOrderStatus.pending
+                    ? AppTheme.info
+                    : AppTheme.warning,
               ),
             ],
           ),
           const SizedBox(height: 20),
           Row(
             children: [
-              _infoChip(Icons.shopping_bag_outlined, '${order.items.length} items'),
+              _infoChip(
+                  Icons.shopping_bag_outlined, '${order.items.length} items'),
               const SizedBox(width: 12),
-              _infoChip(Icons.payments_outlined, '₦${order.total.toStringAsFixed(0)}'),
+              _infoChip(Icons.payments_outlined,
+                  '₦${order.orderAmount.toStringAsFixed(0)}'),
             ],
           ),
           const Divider(height: 32),
@@ -180,7 +228,7 @@ class _OrderCard extends StatelessWidget {
               if (order.status == MerchantOrderStatus.pending) ...[
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => _showDeclineDialog(context, order),
+                    onPressed: () => showOrderDeclineDialog(context, order),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppTheme.error,
                       side: const BorderSide(color: AppTheme.error),
@@ -191,7 +239,7 @@ class _OrderCard extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: ElevatedButton(
-                    onPressed: () => _showConfirmSheet(context, order),
+                    onPressed: () => showOrderConfirmPrepSheet(context, order),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.primary,
                       elevation: 0,
@@ -199,10 +247,48 @@ class _OrderCard extends StatelessWidget {
                     child: const Text('Accept'),
                   ),
                 ),
-              ] else
+              ] else if (order.status == MerchantOrderStatus.readyForPickup) ...[
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.success.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(AppTheme.rMd),
+                      border: Border.all(
+                          color: AppTheme.success.withValues(alpha: 0.3)),
+                    ),
+                    alignment: Alignment.center,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.delivery_dining_rounded,
+                            size: 18, color: AppTheme.success),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Awaiting Driver Pickup',
+                          style: GoogleFonts.inter(
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.success,
+                              fontSize: 13),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ] else ...[
                 Expanded(
                   child: ElevatedButton(
-                    onPressed: () => context.read<OrderQueueProvider>().markReady(order.id),
+                    onPressed: () async {
+                      try {
+                        await context.read<OrderQueueProvider>().markReady(order.id);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Error: ${e.toString()}')),
+                          );
+                        }
+                      }
+                    },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.success,
                       elevation: 0,
@@ -210,40 +296,19 @@ class _OrderCard extends StatelessWidget {
                     child: const Text('Ready for Pickup'),
                   ),
                 ),
+              ],
               const SizedBox(width: 12),
               IconButton.filledTonal(
-                onPressed: () => Navigator.pushNamed(context, '/order-detail', arguments: order),
+                onPressed: () => Navigator.pushNamed(context, '/order-detail',
+                    arguments: order),
                 icon: const Icon(Icons.chevron_right_rounded),
                 style: IconButton.styleFrom(
                   backgroundColor: AppTheme.surfaceVariant,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.rMd)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppTheme.rMd)),
                 ),
               ),
             ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showDeclineDialog(BuildContext context, MerchantOrder order) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('Decline order #${order.id}?'),
-        content: const Text('This removes the order from your active queue and notifies the customer.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              context.read<OrderQueueProvider>().declineOrder(order.id);
-              Navigator.pop(dialogContext);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
-            child: const Text('Decline'),
           ),
         ],
       ),
@@ -254,7 +319,7 @@ class _OrderCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceVariant.withOpacity(0.5),
+        color: AppTheme.surfaceVariant.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
@@ -264,123 +329,13 @@ class _OrderCard extends StatelessWidget {
           const SizedBox(width: 6),
           Text(
             label,
-            style: GoogleFonts.inter(color: AppTheme.text, fontSize: 13, fontWeight: FontWeight.w600),
+            style: GoogleFonts.inter(
+                color: AppTheme.text,
+                fontSize: 13,
+                fontWeight: FontWeight.w600),
           ),
         ],
       ),
     );
   }
-
-  void _showConfirmSheet(BuildContext context, MerchantOrder order) {
-    final TextEditingController customCtrl = TextEditingController();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) {
-        return Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-          child: SheetSurface(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 12),
-              Text(
-                'Preparation Time',
-                style: GoogleFonts.inter(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.5),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'How long will it take to prepare this order?',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppTheme.muted),
-              ),
-              const SizedBox(height: 32),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                alignment: WrapAlignment.center,
-                children: [5, 10, 15, 20, 30, 45].map((mins) {
-                  return InkWell(
-                    onTap: () {
-                      context.read<OrderQueueProvider>().confirmOrder(order.id, mins);
-                      Navigator.pop(context);
-                    },
-                    borderRadius: BorderRadius.circular(AppTheme.rMd),
-                    child: Container(
-                      width: 100,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceSubtle,
-                        border: Border.all(color: AppTheme.border),
-                        borderRadius: BorderRadius.circular(AppTheme.rMd),
-                      ),
-                      child: Text(
-                        '$mins min',
-                        style: GoogleFonts.inter(color: AppTheme.primary, fontWeight: FontWeight.w700, fontSize: 16),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 24),
-              const Divider(),
-              const SizedBox(height: 16),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: customCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          hintText: 'Custom mins',
-                          filled: true,
-                          fillColor: AppTheme.surfaceSubtle,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(AppTheme.rMd),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        ),
-                        onSubmitted: (val) {
-                          final mins = int.tryParse(val);
-                          if (mins != null && mins > 0) {
-                            context.read<OrderQueueProvider>().confirmOrder(order.id, mins);
-                            Navigator.pop(context);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    IconButton.filled(
-                      onPressed: () {
-                        final mins = int.tryParse(customCtrl.text);
-                        if (mins != null && mins > 0) {
-                          context.read<OrderQueueProvider>().confirmOrder(order.id, mins);
-                          Navigator.pop(context);
-                        }
-                      },
-                      icon: const Icon(Icons.check),
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppTheme.primary,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.rMd)),
-                        padding: const EdgeInsets.all(14),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 48),
-          ],
-        ),
-      ),
-    );
-  },
-);
-}
 }
