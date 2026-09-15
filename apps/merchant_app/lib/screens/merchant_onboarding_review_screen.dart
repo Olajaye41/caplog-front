@@ -12,10 +12,12 @@ class MerchantOnboardingReviewScreen extends StatefulWidget {
   const MerchantOnboardingReviewScreen({super.key});
 
   @override
-  State<MerchantOnboardingReviewScreen> createState() => _MerchantOnboardingReviewScreenState();
+  State<MerchantOnboardingReviewScreen> createState() =>
+      _MerchantOnboardingReviewScreenState();
 }
 
-class _MerchantOnboardingReviewScreenState extends State<MerchantOnboardingReviewScreen> {
+class _MerchantOnboardingReviewScreenState
+    extends State<MerchantOnboardingReviewScreen> {
   late Poller<Map<String, dynamic>> _poller;
   String _status = 'under_review';
 
@@ -36,7 +38,35 @@ class _MerchantOnboardingReviewScreenState extends State<MerchantOnboardingRevie
           // Refresh profile so authStore has the merchant record
           await context.read<AuthStore>().refreshProfile(baseUrl: apiBase);
           if (!mounted) return;
-          Navigator.pushNamedAndRemoveUntil(context, '/dashboard', (route) => false);
+          Navigator.pushNamedAndRemoveUntil(
+              context, '/dashboard', (route) => false);
+        } else if (_status == 'rejected') {
+          _poller.stop();
+          if (!mounted) return;
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Application Rejected'),
+              content: const Text(
+                  'Your merchant application was not approved. Please contact support for more information.'),
+              actions: [
+                TextButton(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await context.read<AuthStore>().logout();
+                    if (!mounted) return;
+                    Navigator.pushNamedAndRemoveUntil(
+                      context,
+                      '/login',
+                      (route) => false,
+                    );
+                  },
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
         }
       },
     );
@@ -69,7 +99,7 @@ class _MerchantOnboardingReviewScreenState extends State<MerchantOnboardingRevie
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
-                        PulsingDot(color: AppTheme.primary, size: 120),
+                        const PulsingDot(color: AppTheme.primary, size: 120),
                         Container(
                           padding: const EdgeInsets.all(32),
                           decoration: const BoxDecoration(
@@ -77,7 +107,8 @@ class _MerchantOnboardingReviewScreenState extends State<MerchantOnboardingRevie
                             shape: BoxShape.circle,
                             boxShadow: AppTheme.shadowLg,
                           ),
-                          child: const Icon(Icons.verified_user_rounded, size: 64, color: AppTheme.primary),
+                          child: const Icon(Icons.verified_user_rounded,
+                              size: 64, color: AppTheme.primary),
                         ),
                       ],
                     ),
@@ -85,25 +116,60 @@ class _MerchantOnboardingReviewScreenState extends State<MerchantOnboardingRevie
                   const SizedBox(height: 48),
                   Text(
                     'Verification in Progress',
-                    style: GoogleFonts.inter(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.5),
+                    style: GoogleFonts.inter(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 16),
                   const Text(
                     'Our team is reviewing your business details and bank information. You will be redirected automatically once approved.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: AppTheme.muted, height: 1.5, fontSize: 15),
+                    style: TextStyle(
+                        color: AppTheme.muted, height: 1.5, fontSize: 15),
                   ),
                   const SizedBox(height: 60),
-                  ShimmerLoader(width: 200, height: 4, radius: 2),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const ShimmerLoader(width: 160, height: 4, radius: 2),
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: () => _poller.start(runImmediately: true),
+                        borderRadius: BorderRadius.circular(12),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.refresh_rounded,
+                              size: 16, color: AppTheme.muted),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 12),
                   const Text(
                     'Checking status...',
-                    style: TextStyle(color: AppTheme.muted, fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                        color: AppTheme.muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600),
                   ),
                   const Spacer(),
+                  TextButton(
+                    onPressed: () =>
+                        Navigator.pushNamed(context, '/help'),
+                    child: const Text('Need help? Contact support'),
+                  ),
                   TextButton.icon(
-                    onPressed: () => context.read<AuthStore>().logout().then((_) => Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false)),
+                    onPressed: () async {
+                      await context.read<AuthStore>().logout();
+                      if (!context.mounted) return;
+                      Navigator.pushNamedAndRemoveUntil(
+                        context,
+                        '/login',
+                        (route) => false,
+                      );
+                    },
                     icon: const Icon(Icons.logout_rounded, size: 18),
                     label: const Text('Log Out'),
                   ),
