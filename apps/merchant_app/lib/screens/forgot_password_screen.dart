@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:core/api_client.dart';
-import 'package:core/api_exception.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
 import 'package:flutter/material.dart';
@@ -29,6 +29,7 @@ class _MerchantForgotPasswordScreenState
   bool _codeSent = false;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
+  String _channel = 'whatsapp';
   int _resendCountdown = 0;
   String? _error;
   String? _success;
@@ -62,7 +63,7 @@ class _MerchantForgotPasswordScreenState
     });
   }
 
-  Future<void> _requestOtp({bool isResend = false}) async {
+  Future<void> _requestOtp({bool isResend = false, String? channel}) async {
     if (_loading) return;
     if (!isResend && !_formKey.currentState!.validate()) return;
 
@@ -72,24 +73,26 @@ class _MerchantForgotPasswordScreenState
       _success = null;
     });
 
+    final targetChannel = channel ?? _channel;
     try {
       final api = ApiClient(baseUrl: apiBase);
-      await api.post('/auth/forgot-password/request-otp', {
+      await api.post('/auth/forgot-password/request', {
         'phone': _phoneCtrl.text.trim(),
-        'channel': 'sms',
+        'channel': targetChannel,
         'role': 'merchant',
       });
 
       if (!mounted) return;
       setState(() {
+        _channel = targetChannel;
         _codeSent = true;
-        _success = 'Reset code sent successfully. Check your phone.';
+        _success = 'Reset code sent successfully via ${targetChannel == 'whatsapp' ? 'WhatsApp' : 'SMS'}.';
       });
       _startCountdown();
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err is ApiException ? err.message : err.toString();
+        _error = userMessage(err);
       });
     } finally {
       if (mounted) {
@@ -175,7 +178,7 @@ class _MerchantForgotPasswordScreenState
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err is ApiException ? err.message : err.toString();
+        _error = userMessage(err);
       });
     } finally {
       if (mounted) {
@@ -198,19 +201,22 @@ class _MerchantForgotPasswordScreenState
                 width: 300,
                 height: 300,
                 decoration: BoxDecoration(
-                  color: AppTheme.primary.withOpacity(0.05),
+                  color: AppTheme.primary.withValues(alpha: 0.05),
                   shape: BoxShape.circle,
                 ),
               ),
             ),
             SafeArea(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 48),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                       const SizedBox(height: 20),
                       Align(
                         alignment: Alignment.centerLeft,
@@ -393,7 +399,107 @@ class _MerchantForgotPasswordScreenState
                           ),
                         ),
                       ],
-                      const SizedBox(height: 32),
+                      if (!_codeSent) ...[
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setState(() => _channel = 'whatsapp'),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: _channel == 'whatsapp'
+                                        ? const Color(0xFF25D366).withValues(alpha: 0.12)
+                                        : Colors.grey.withValues(alpha: 0.08),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: _channel == 'whatsapp'
+                                          ? const Color(0xFF25D366)
+                                          : Colors.transparent,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.chat_bubble_outline,
+                                        size: 18,
+                                        color: _channel == 'whatsapp'
+                                            ? const Color(0xFF25D366)
+                                            : Colors.grey[700],
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'WhatsApp',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: _channel == 'whatsapp'
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: _channel == 'whatsapp'
+                                              ? const Color(0xFF075E54)
+                                              : Colors.grey[700],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setState(() => _channel = 'sms'),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: _channel == 'sms'
+                                        ? AppTheme.primary.withValues(alpha: 0.12)
+                                        : Colors.grey.withValues(alpha: 0.08),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: _channel == 'sms'
+                                          ? AppTheme.primary
+                                          : Colors.transparent,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.sms_outlined,
+                                        size: 18,
+                                        color: _channel == 'sms'
+                                            ? AppTheme.primary
+                                            : Colors.grey[700],
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'SMS',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: _channel == 'sms'
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: _channel == 'sms'
+                                              ? AppTheme.primary
+                                              : Colors.grey[700],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 24),
                       SlideUpItem(
                         index: 4,
                         child: ElevatedButton(
@@ -403,7 +509,8 @@ class _MerchantForgotPasswordScreenState
                           style: ElevatedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 18),
                             elevation: 4,
-                            shadowColor: AppTheme.primary.withOpacity(0.3),
+                            shadowColor:
+                                AppTheme.primary.withValues(alpha: 0.3),
                           ),
                           child: _loading
                               ? const CircularProgressIndicator(
@@ -429,15 +536,46 @@ class _MerchantForgotPasswordScreenState
                                   'Resend code in $_resendCountdown seconds',
                                   style: const TextStyle(color: AppTheme.muted),
                                 )
-                              : TextButton(
-                                  onPressed: _loading
-                                      ? null
-                                      : () => _requestOtp(isResend: true),
-                                  child: const Text(
-                                    'Resend Code',
-                                    style:
-                                        TextStyle(fontWeight: FontWeight.w700),
-                                  ),
+                              : Wrap(
+                                  alignment: WrapAlignment.center,
+                                  spacing: 12,
+                                  runSpacing: 6,
+                                  children: [
+                                    TextButton.icon(
+                                      onPressed: _loading
+                                          ? null
+                                          : () => _requestOtp(isResend: true, channel: 'whatsapp'),
+                                      icon: const Icon(
+                                        Icons.chat_bubble_outline,
+                                        size: 16,
+                                        color: Color(0xFF25D366),
+                                      ),
+                                      label: const Text(
+                                        'Resend via WhatsApp',
+                                        style: TextStyle(
+                                          color: Color(0xFF075E54),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: _loading
+                                          ? null
+                                          : () => _requestOtp(isResend: true, channel: 'sms'),
+                                      icon: const Icon(
+                                        Icons.sms_outlined,
+                                        size: 16,
+                                        color: AppTheme.primary,
+                                      ),
+                                      label: const Text(
+                                        'Resend via SMS',
+                                        style: TextStyle(
+                                          color: AppTheme.primary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                         ),
                       ],
@@ -460,8 +598,9 @@ class _MerchantForgotPasswordScreenState
                         ),
                       ],
                       const SizedBox(height: 32),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           const Text(
                             'Remember your password?',
@@ -481,12 +620,14 @@ class _MerchantForgotPasswordScreenState
                           ),
                         ],
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 24),
                     ],
                   ),
                 ),
               ),
             ),
+          ),
+        ),
           ],
         ),
       ),

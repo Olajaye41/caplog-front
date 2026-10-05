@@ -107,7 +107,7 @@ class _IncomingCallPopupState extends State<IncomingCallPopup> {
                 if (call.rideId.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'Ride ${call.rideId}',
+                    'Delivery ${call.rideId}',
                     style: Theme.of(context)
                         .textTheme
                         .bodySmall

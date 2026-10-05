@@ -22,10 +22,10 @@ class IncomingCallData {
   String get roleLabel {
     final normalizedRole = callerRole.toLowerCase();
     if (normalizedRole.contains('driver')) {
-      return 'Driver';
+      return 'Rider';
     }
     if (normalizedRole.contains('passenger')) {
-      return 'Passenger';
+      return 'Customer';
     }
     return callerRole.isNotEmpty ? callerRole : 'Caller';
   }
@@ -33,10 +33,10 @@ class IncomingCallData {
   String get subtitle {
     final target = (targetRole ?? '').toLowerCase();
     if (target.contains('driver')) {
-      return 'Calling driver';
+      return 'Calling rider';
     }
     if (target.contains('passenger')) {
-      return 'Calling passenger';
+      return 'Calling customer';
     }
     return 'Incoming call';
   }

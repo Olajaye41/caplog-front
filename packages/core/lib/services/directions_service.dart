@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../config.dart';
+import '../network_request.dart';
 import '../utils/safe_map.dart';
 import 'directions_service_web_stub.dart'
     if (dart.library.html) 'directions_service_web.dart';
@@ -45,7 +47,17 @@ class DirectionsStep {
 /// Pass lon/lat pairs.
 class DirectionsService {
   final String accessToken;
-  DirectionsService(this.accessToken);
+  final http.Client? _client;
+  final Duration _timeout;
+
+  DirectionsService(
+    String accessToken, {
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
+  })  : accessToken =
+            accessToken.isNotEmpty ? accessToken : CoreConfig.googleMapsApiKey,
+        _client = client,
+        _timeout = timeout;
 
   Future<DirectionsResult> getRoute({
     required double fromLon,
@@ -72,10 +84,10 @@ class DirectionsService {
       'key': accessToken,
     });
 
-    final res = await http.get(url);
-    if (res.statusCode >= 400) {
-      throw Exception('Directions error: ${res.body}');
-    }
+    final res = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(url, client: _client, timeout: _timeout),
+      message: 'Unable to load directions right now. Please try again.',
+    );
     final decoded = jsonDecode(res.body);
     final data = safeMap(decoded);
     final routes = data['routes'] as List<dynamic>?;

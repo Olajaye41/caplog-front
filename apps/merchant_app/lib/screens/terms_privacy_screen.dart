@@ -15,7 +15,7 @@ class MerchantTermsPrivacyScreen extends StatelessWidget {
           PremiumHeader(
             title: 'Terms & Privacy',
             subtitle: 'Merchant terms of service',
-            onBack: () => Navigator.maybePop(context),
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
           ),
           const Expanded(
             child: _LegalContent(
@@ -94,10 +94,13 @@ class _LegalContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      children: [
-        _Section(title: roleTitle, body: intro),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 800),
+        child: ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          children: [
+            _Section(title: roleTitle, body: intro),
         ...serviceTerms.map((item) => _SubSection(item: item)),
         const SizedBox(height: 20),
         const _Section(
@@ -122,8 +125,10 @@ class _LegalContent extends StatelessWidget {
         ),
         const SizedBox(height: 20),
         const _ContactCard(),
-        const SizedBox(height: 48),
-      ],
+            const SizedBox(height: 48),
+          ],
+        ),
+      ),
     );
   }
 }

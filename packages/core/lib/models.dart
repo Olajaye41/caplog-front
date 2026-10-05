@@ -1,9 +1,17 @@
+import 'models/ride.dart';
+
 export 'models/ride.dart';
 export 'models/user.dart';
 export 'models/wallet.dart';
 export 'models/merchant.dart';
 export 'models/menu_item.dart';
+export 'models/menu_item_option.dart';
+export 'models/item_schema.dart';
+export 'models/order_quote.dart';
 export 'models/merchant_order.dart';
+export 'models/merchant_category.dart';
+export 'utils/money.dart';
+export 'utils/option_availability.dart';
 
 class RideModel {
   final int id;
@@ -11,6 +19,7 @@ class RideModel {
   final String status, rideType;
   final double? fare, distanceKm;
   final String? pickupAddress, dropoffAddress;
+  final List<RideStopModel> stops;
   RideModel({
     required this.id,
     required this.pickupLat,
@@ -23,6 +32,7 @@ class RideModel {
     this.distanceKm,
     this.pickupAddress,
     this.dropoffAddress,
+    this.stops = const [],
   });
   factory RideModel.fromJson(Map j) => RideModel(
         id: j['id'],
@@ -38,6 +48,12 @@ class RideModel {
             : null,
         pickupAddress: j['pickup_address'],
         dropoffAddress: j['dropoff_address'],
+        stops: (j['stops'] is List)
+            ? (j['stops'] as List)
+                .whereType<Map>()
+                .map((s) => RideStopModel.fromJson(Map<String, dynamic>.from(s)))
+                .toList()
+            : const [],
       );
 }
 

@@ -3,6 +3,7 @@ import 'package:core/auth_store.dart';
 import 'package:core/config.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -57,7 +58,7 @@ class _MerchantHelpSupportScreenState extends State<MerchantHelpSupportScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userMessage(err, fallback: 'Unable to load support options right now.');
         _meta = SupportMeta.fallback();
         _loading = false;
       });
@@ -74,17 +75,20 @@ class _MerchantHelpSupportScreenState extends State<MerchantHelpSupportScreen> {
           PremiumHeader(
             title: 'Help & Support',
             subtitle: 'Merchant support center',
-            onBack: () => Navigator.maybePop(context),
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
           ),
           Expanded(
-            child: RefreshIndicator(
-              onRefresh: _load,
-              color: AppTheme.primary,
-              child: ListView(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-                children: [
-                  _QuickActions(contact: meta.contact, loading: _loading),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: RefreshIndicator(
+                  onRefresh: _load,
+                  color: AppTheme.primary,
+                  child: ListView(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                    children: [
+                      _QuickActions(contact: meta.contact, loading: _loading),
                   if (_error != null) ...[
                     const SizedBox(height: 16),
                     Text(
@@ -193,9 +197,11 @@ class _MerchantHelpSupportScreenState extends State<MerchantHelpSupportScreen> {
               ),
             ),
           ),
-        ],
+        ),
       ),
-    );
+    ],
+  ),
+);
   }
 
   Future<void> _openTicketSheet(SupportReason reason) async {
@@ -247,7 +253,14 @@ class _MerchantHelpSupportScreenState extends State<MerchantHelpSupportScreen> {
                 } catch (err) {
                   if (!sheetCtx.mounted) return;
                   ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(content: Text('Unable to submit ticket: $err')),
+                    SnackBar(
+                      content: Text(
+                        userMessage(
+                          err,
+                          fallback: 'Unable to submit ticket. Please try again.',
+                        ),
+                      ),
+                    ),
                   );
                 } finally {
                   if (sheetCtx.mounted) {
@@ -454,22 +467,22 @@ class _QuickActions extends StatelessWidget {
       children: [
         Expanded(
           child: _ActionCard(
-            title: 'Call support',
-            subtitle: loading ? '...' : contact.phone,
+            title: 'Call',
+            subtitle: 'Tap to call',
             icon: Icons.call,
             onTap: () => _launchUri('tel:${contact.phone}'),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           child: _ActionCard(
-            title: 'Email support',
-            subtitle: loading ? '...' : contact.email,
+            title: 'Email',
+            subtitle: 'Tap to email',
             icon: Icons.email_outlined,
             onTap: () => _launchUri('mailto:${contact.email}'),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           child: _ActionCard(
             title: 'WhatsApp',
@@ -543,7 +556,7 @@ class _ActionCard extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(18),
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(18),
@@ -560,10 +573,20 @@ class _ActionCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Icon(icon, color: AppTheme.primary),
-            const SizedBox(height: 10),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 6),
-            Text(subtitle, style: const TextStyle(color: AppTheme.muted)),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+            ),
           ],
         ),
       ),

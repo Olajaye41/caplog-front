@@ -3,11 +3,47 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../theme.dart';
 import 'app_update_service.dart';
+import 'shorebird_update_service.dart';
 
 class AppUpdatePrompt {
   const AppUpdatePrompt._();
 
   static const Duration _checkTimeout = Duration(seconds: 8);
+
+  /// Triggers a non-blocking background check for Shorebird Over-the-air (OTA) code updates.
+  static void triggerOtaCheck(
+    BuildContext context, {
+    bool notifyWhenReady = true,
+    ShorebirdUpdateService? service,
+  }) {
+    final messenger =
+        notifyWhenReady ? ScaffoldMessenger.maybeOf(context) : null;
+    (service ?? ShorebirdUpdateService()).triggerStartupCheck(
+      onNotify: messenger != null
+          ? (message) {
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Row(
+                    children: [
+                      const Icon(Icons.system_update_alt,
+                          color: Colors.white, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          message,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  duration: const Duration(seconds: 6),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
+          : null,
+    );
+  }
 
   static Future<bool> maybeShow(
     BuildContext context, {

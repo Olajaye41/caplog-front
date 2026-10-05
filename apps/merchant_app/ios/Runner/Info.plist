@@ -24,8 +24,37 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.654935455660-uie9jjt5j5bh43sikue0ajlepbf0s8l8</string>
+			</array>
+		</dict>
+	</array>
+	<key>GOOGLE_MAPS_API_KEY</key>
+	<string>$(GOOGLE_MAPS_API_KEY)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>https</string>
+		<string>mailto</string>
+		<string>tel</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Caplog uses the camera when you choose to take photos for your store profile, logo, banner, or menu items.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Caplog uses your location to help set and confirm your business address on the map when you choose to use current location.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Caplog uses your location while the app is open to help set and confirm your business address on the map.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Caplog uses your photo library so you can upload store profile, banner, logo, and menu item images.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -49,6 +78,10 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

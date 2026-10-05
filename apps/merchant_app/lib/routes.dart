@@ -11,6 +11,7 @@ import 'screens/order_detail_screen.dart';
 import 'screens/order_history_screen.dart';
 import 'screens/menu_manager_screen.dart';
 import 'screens/menu_item_form_screen.dart';
+import 'screens/bulk_add_menu_items_screen.dart';
 import 'screens/earnings_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/settings_screen.dart';
@@ -33,7 +34,8 @@ final Map<String, WidgetBuilder> appRoutes = {
   '/order-detail': (_) => _shell(0, const OrderDetailScreen()),
   '/order-history': (_) => _shell(0, const OrderHistoryScreen()),
   '/menu': (_) => _shell(1, const MenuManagerScreen()),
-  '/menu-item-form': (_) => _shell(1, const MenuItemFormScreen()),
+  '/menu-item-form': (_) => const MenuItemFormScreen(),
+  '/bulk-menu-items': (_) => const BulkAddMenuItemsScreen(),
   '/earnings': (_) => _shell(2, const MerchantEarningsScreen()),
   '/notifications': (_) => _shell(3, const MerchantNotificationsScreen()),
   '/settings': (_) => _shell(4, const MerchantSettingsScreen()),

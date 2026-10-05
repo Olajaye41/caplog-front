@@ -2,15 +2,29 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'api_exception.dart';
 import 'config.dart';
+import 'network_request.dart';
 
 class ApiService {
   final String? token;
-  ApiService({this.token});
+  final http.Client _client;
+  final Duration timeout;
+  ApiService({
+    this.token,
+    http.Client? client,
+    this.timeout = const Duration(seconds: 30),
+  }) : _client = client ?? http.Client();
 
   static String get baseUrl => CoreConfig.apiBase;
 
-  Uri _uri(String path) => Uri.parse('$baseUrl/$path');
+  Uri _uri(String path) {
+    final root = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final relativePath = path.startsWith('/') ? path.substring(1) : path;
+    return Uri.parse('$root/$relativePath');
+  }
 
   Map<String, String> _headers() => {
         'Accept': 'application/json',
@@ -20,14 +34,22 @@ class ApiService {
       };
 
   Future<dynamic> get(String path) async {
-    final res = await http.get(_uri(path), headers: _headers());
+    final res = await getWithSafeRetry(
+      request: () => _client.get(_uri(path), headers: _headers()),
+      timeout: timeout,
+    );
     return _decode(res);
   }
 
   Future<dynamic> post(String path, Map<String, dynamic> body) async {
-    final res = await http.post(_uri(path),
+    final res = await executeOnce<http.Response>(
+      request: () => _client.post(
+        _uri(path),
         headers: {..._headers(), 'Content-Type': 'application/json'},
-        body: jsonEncode(body));
+        body: jsonEncode(body),
+      ),
+      timeout: timeout,
+    );
     return _decode(res);
   }
 
@@ -50,8 +72,13 @@ class ApiService {
         http.MultipartFile.fromBytes(fieldName, bytes, filename: filename);
     request.files.add(multipartFile);
 
-    final streamed = await request.send();
-    final res = await http.Response.fromStream(streamed);
+    final res = await executeOnce<http.Response>(
+      request: () async {
+        final streamed = await _client.send(request);
+        return http.Response.fromStream(streamed);
+      },
+      timeout: timeout,
+    );
 
     return _decode(res);
   }
@@ -62,15 +89,18 @@ class ApiService {
       try {
         j = jsonDecode(res.body);
       } catch (_) {
-        final snippet =
-            res.body.length > 200 ? res.body.substring(0, 200) : res.body;
-        throw Exception(
-          'Invalid response from server (status ${res.statusCode}). '
-          'Body: $snippet',
+        throw ApiException(
+          'Invalid response from server',
+          context: {'status': res.statusCode},
         );
       }
     }
-    if (res.statusCode >= 400) throw j ?? res.body;
+    if (res.statusCode >= 400) {
+      final message = j is Map<String, dynamic> && j['message'] is String
+          ? j['message'] as String
+          : 'Request failed';
+      throw ApiException(message, context: {'status': res.statusCode});
+    }
     return j;
   }
 }

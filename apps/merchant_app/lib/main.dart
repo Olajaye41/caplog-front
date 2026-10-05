@@ -9,10 +9,12 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/auth_repository.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'routes.dart';
 import 'providers/merchant_provider.dart';
 import 'providers/order_queue_provider.dart';
 import 'providers/incoming_order_notifier.dart';
+import 'providers/item_schema_provider.dart';
 import 'services/merchant_badge_store.dart';
 import 'widgets/incoming_order_popup.dart';
 import 'package:core/utils/fcm_utils.dart';
@@ -62,17 +64,18 @@ Future<void> main() async {
       providers: [
         ChangeNotifierProvider.value(value: authStore),
         ChangeNotifierProvider(create: (_) => MerchantBadgeStore()),
+        ChangeNotifierProvider(create: (_) => ItemSchemaProvider()),
         ChangeNotifierProxyProvider<AuthStore, MerchantProvider>(
           create: (_) => MerchantProvider(''),
           update: (_, auth, prev) => MerchantProvider(auth.token ?? ''),
         ),
-        ChangeNotifierProxyProvider<AuthStore, OrderQueueProvider>(
+        ChangeNotifierProxyProvider2<AuthStore, MerchantBadgeStore, OrderQueueProvider>(
           create: (_) => OrderQueueProvider('', 0),
-          update: (_, auth, prev) {
+          update: (_, auth, badgeStore, prev) {
             final merchantId = auth.user?['merchant']?['id'] ?? 0;
             final provider =
-                prev ?? OrderQueueProvider(auth.token ?? '', merchantId);
-            provider.updateAuth(auth.token ?? '', merchantId);
+                prev ?? OrderQueueProvider(auth.token ?? '', merchantId, badgeStore);
+            provider.updateAuth(auth.token ?? '', merchantId, badgeStore);
             return provider;
           },
         ),
@@ -139,21 +142,65 @@ Future<void> _initLocalNotifications() async {
       ?.createNotificationChannel(channel);
 }
 
+Map<String, dynamic>? _pendingInitialNotification;
+
+void _consumePendingInitialNotification() {
+  final pending = _pendingInitialNotification;
+  _pendingInitialNotification = null;
+  if (pending != null) {
+    _handleNotificationData(pending);
+  }
+}
+
+class _AppRouteObserver extends NavigatorObserver {
+  final VoidCallback onMainRouteReady;
+  _AppRouteObserver({required this.onMainRouteReady});
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    final name = route.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    final name = newRoute?.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+}
+
 Future<void> _initMessaging() async {
   if (Firebase.apps.isEmpty) return;
 
-  // Handle message when app is opened from a terminated state
-  final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
-  if (initialMessage != null) {
-    // Wait a bit for the app to be ready
-    Future.delayed(const Duration(seconds: 1), () {
-      _handleNotificationData(Map<String, dynamic>.from(initialMessage.data));
-    });
+  // Save initial message to be routed once main authenticated route is mounted
+  try {
+    final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
+    if (initialMessage != null) {
+      _pendingInitialNotification =
+          Map<String, dynamic>.from(initialMessage.data);
+    }
+  } catch (e) {
+    debugPrint('Error getting initial message: $e');
   }
 
   // Foreground messages
   FirebaseMessaging.onMessage.listen((message) {
     _showForegroundNotification(message);
+    final ctx = _merchantNavigatorKey.currentContext;
+    if (ctx != null) {
+      ctx.read<IncomingOrderNotifier>().handlePush(message.data);
+      ctx.read<MerchantBadgeStore>().incrementUnreadNotifications();
+    }
   });
 
   FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
@@ -169,8 +216,11 @@ void _showForegroundNotification(RemoteMessage message) async {
   final title =
       notification?.title ?? message.data['title'] ?? 'New notification';
   final body = notification?.body ?? message.data['body'] ?? '';
+  final type = message.data['type']?.toString() ?? '';
+  final isUrgentOrder =
+      type == 'new_merchant_order' || type == 'order_urgent';
 
-  const details = NotificationDetails(
+  final details = NotificationDetails(
     android: AndroidNotificationDetails(
       'merchant_channel',
       'Merchant Notifications',
@@ -180,19 +230,24 @@ void _showForegroundNotification(RemoteMessage message) async {
       playSound: true,
       enableVibration: true,
       enableLights: true,
-      ledColor: Color(0xFF048A33),
+      ledColor: const Color(0xFF048A33),
       icon: '@mipmap/ic_launcher',
-      fullScreenIntent: true,
+      fullScreenIntent: isUrgentOrder,
     ),
-    iOS: DarwinNotificationDetails(
+    iOS: const DarwinNotificationDetails(
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
     ),
   );
 
+  final id = (notification?.hashCode ??
+          message.messageId?.hashCode ??
+          DateTime.now().millisecondsSinceEpoch) &
+      0x7FFFFFFF;
+
   await _localNotifications.show(
-    id: notification.hashCode,
+    id: id,
     title: title,
     body: body,
     notificationDetails: details,
@@ -205,20 +260,36 @@ void _onNotificationResponse(NotificationResponse response) {
   if (payload == null || payload.isEmpty) return;
   try {
     final data = jsonDecode(payload) as Map<String, dynamic>;
-    _handleNotificationData(data);
+    final navigator = _merchantNavigatorKey.currentState;
+    if (navigator == null) {
+      _pendingInitialNotification = data;
+    } else {
+      _handleNotificationData(data);
+    }
   } catch (_) {}
 }
 
 void _routeFromMessage(RemoteMessage message) {
-  _handleNotificationData(Map<String, dynamic>.from(message.data));
+  final data = Map<String, dynamic>.from(message.data);
+  final navigator = _merchantNavigatorKey.currentState;
+  if (navigator == null) {
+    _pendingInitialNotification = data;
+  } else {
+    _handleNotificationData(data);
+  }
 }
 
 void _handleNotificationData(Map<String, dynamic> data) {
   final navigator = _merchantNavigatorKey.currentState;
   if (navigator == null) {
-    // Retry in 500ms if navigator is not ready
-    Future.delayed(
-        const Duration(milliseconds: 500), () => _handleNotificationData(data));
+    _pendingInitialNotification = data;
+    return;
+  }
+
+  final ctx = _merchantNavigatorKey.currentContext;
+  final auth = ctx?.read<AuthStore>();
+  if (auth != null && !auth.isLoggedIn) {
+    navigator.pushNamedAndRemoveUntil('/login', (route) => false);
     return;
   }
 
@@ -244,26 +315,13 @@ class _MerchantRootState extends State<MerchantRoot> {
   bool? _wasLoggedIn;
 
   @override
-  void initState() {
-    super.initState();
-    _subscribeToPushes();
-  }
-
-  void _subscribeToPushes() {
-    if (Firebase.apps.isEmpty) return;
-    FirebaseMessaging.onMessage.listen((message) {
-      if (!mounted) return;
-      context.read<IncomingOrderNotifier>().handlePush(message.data);
-    });
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final auth = context.watch<AuthStore>();
-    // Re-register FCM token whenever the merchant freshly logs in
+    // Re-register FCM token & request notification permissions whenever freshly logged in
     if (_wasLoggedIn != true && auth.isLoggedIn) {
       unawaited(FcmUtils.registerToken());
+      unawaited(FcmUtils.requestNotificationPermissions());
     }
     _wasLoggedIn = auth.isLoggedIn;
   }
@@ -275,6 +333,9 @@ class _MerchantRootState extends State<MerchantRoot> {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme(),
       navigatorKey: _merchantNavigatorKey,
+      navigatorObservers: [
+        _AppRouteObserver(onMainRouteReady: _consumePendingInitialNotification),
+      ],
       initialRoute: '/splash',
       routes: appRoutes,
       builder: (context, child) {
@@ -291,11 +352,30 @@ class _MerchantRootState extends State<MerchantRoot> {
                   _merchantNavigatorKey.currentState
                       ?.pushNamed('/order-detail', arguments: incomingOrder);
                 },
-                onDecline: () {
-                  context.read<IncomingOrderNotifier>().dismiss();
-                  context
-                      .read<OrderQueueProvider>()
-                      .declineOrder(incomingOrder.id);
+                onDecline: () async {
+                  try {
+                    await context
+                        .read<OrderQueueProvider>()
+                        .declineOrder(incomingOrder.id);
+                    if (context.mounted) {
+                      context.read<IncomingOrderNotifier>().dismiss();
+                    }
+                  } catch (error) {
+                    final messengerContext =
+                        _merchantNavigatorKey.currentContext;
+                    if (messengerContext != null && messengerContext.mounted) {
+                      ScaffoldMessenger.of(messengerContext).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            userMessage(
+                              error,
+                              fallback: 'Unable to decline order. Please try again.',
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                  }
                 },
               ),
           ],

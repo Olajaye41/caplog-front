@@ -568,7 +568,7 @@ class MessagingScreen extends StatefulWidget {
     required this.peerName,
     required this.rideId,
     required this.role,
-    this.peerTitle = 'Your Passenger',
+    this.peerTitle = 'Your Customer',
     this.statusLabel = 'Online',
     this.onSendMessage,
   });

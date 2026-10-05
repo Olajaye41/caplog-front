@@ -31,6 +31,9 @@ if (localPropertiesFile.exists()) {
     localProperties.load(FileInputStream(localPropertiesFile))
 }
 
+val flutterVersionCode = localProperties.getProperty("flutter.versionCode")?.toInt() ?: 1
+val flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "1.0.0"
+
 val googleMapsApiKey = localProperties.getProperty("GOOGLE_MAPS_API_KEY")
     ?: System.getenv("GOOGLE_MAPS_API_KEY")
     ?: ""
@@ -44,8 +47,8 @@ android {
         applicationId = "com.merchant.caplog"
         minSdk = 27
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = flutterVersionCode
+        versionName = flutterVersionName
         manifestPlaceholders["googleMapsApiKey"] = googleMapsApiKey
     }
 

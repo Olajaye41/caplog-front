@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
 import 'package:core/models/merchant_order.dart';
+import 'package:core/user_message.dart';
+import 'package:core/utils/money.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
@@ -18,31 +20,58 @@ class OrderDetailScreen extends StatelessWidget {
     if (initialOrder == null) {
       return Scaffold(
         backgroundColor: AppTheme.bg,
-        appBar: AppBar(
-          title: const Text('Order'),
-          backgroundColor: Colors.white,
-          foregroundColor: AppTheme.text,
-          elevation: 0,
-        ),
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.receipt_long_outlined,
-                  size: 64, color: AppTheme.muted),
-              const SizedBox(height: 16),
-              const Text('No order selected',
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.text)),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Back to Queue'),
+        body: Column(
+          children: [
+            PremiumHeader(
+              title: 'Order Details',
+              subtitle: 'No order selected',
+              onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
+            ),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.receipt_long_outlined,
+                          size: 64, color: AppTheme.muted.withValues(alpha: 0.5)),
+                      const SizedBox(height: 16),
+                      const Text('No order selected',
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.text)),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Select an order from the queue to view full details.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: AppTheme.muted),
+                      ),
+                      const SizedBox(height: 24),
+                      ElevatedButton.icon(
+                        onPressed: () {
+                          if (Navigator.canPop(context)) {
+                            Navigator.pop(context);
+                          } else {
+                            Navigator.pushReplacementNamed(context, '/orders');
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                        label: const Text('Back to Queue', style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
@@ -66,7 +95,7 @@ class OrderDetailScreen extends StatelessWidget {
           PremiumHeader(
             title: 'Order #${order.id}',
             subtitle: 'Created on ${_formatDateTime(order.createdAt)}',
-            onBack: () => Navigator.pop(context),
+            onBack: () => Navigator.maybePop(context),
             actions: [
               StatusPill(
                 label: order.isPaid ? 'PAID' : 'PAYMENT PENDING',
@@ -85,9 +114,12 @@ class OrderDetailScreen extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 800),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                   SlideUpItem(
                     index: 0,
                     child: _buildSection('Order Progress', [
@@ -233,19 +265,52 @@ class OrderDetailScreen extends StatelessWidget {
                                           ),
                                       ],
                                     ),
-                                    if (item.notes != null &&
-                                        item.notes!.isNotEmpty)
-                                      Text(
-                                        item.notes!,
-                                        style: const TextStyle(
-                                            color: AppTheme.muted,
-                                            fontSize: 12),
+                                    if (item.optionsSummary.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.primarySoft,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          item.optionsSummary,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.primary,
+                                          ),
+                                        ),
                                       ),
+                                    ],
+                                    if (item.notes != null &&
+                                        item.notes!.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          const Icon(Icons.notes_rounded,
+                                              size: 13, color: AppTheme.muted),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: Text(
+                                              item.notes!,
+                                              style: GoogleFonts.inter(
+                                                color: AppTheme.muted,
+                                                fontSize: 12,
+                                                fontStyle: FontStyle.italic,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
                               Text(
-                                '₦${(item.price * item.quantity).toStringAsFixed(0)}',
+                                formatNaira(item.price * item.quantity),
                                 style: GoogleFonts.inter(
                                     fontWeight: FontWeight.w600, fontSize: 14),
                               ),
@@ -265,7 +330,7 @@ class OrderDetailScreen extends StatelessWidget {
                         children: [
                           _buildSummaryRow(
                               'Merchandise value',
-                              '₦${order.orderAmount.toStringAsFixed(0)}',
+                              formatNaira(order.orderAmount),
                               Colors.white,
                               isBold: true),
                         ],
@@ -276,9 +341,11 @@ class OrderDetailScreen extends StatelessWidget {
               ),
             ),
           ),
-        ],
+        ),
       ),
-    );
+    ],
+  ),
+);
   }
 
   String _formatDateTime(DateTime dt) {
@@ -639,12 +706,15 @@ class OrderDetailScreen extends StatelessWidget {
   Widget _buildPendingActions(BuildContext context, MerchantOrder order) {
     final canAcceptRx =
         !order.requiresPrescription || order.isPrescriptionApproved;
-    final canAccept = canAcceptRx && order.isPaid;
+    // Pre-payment acceptance orders are not yet paid — canAccept must mirror the
+    // queue card logic so the merchant can accept before the customer pays.
+    final canAccept =
+        canAcceptRx && (order.isPendingAcceptance ? true : order.isPaid);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (!order.isPaid) ...[
+        if (!order.isPaid && !order.isPendingAcceptance) ...[
           Container(
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -722,8 +792,11 @@ class OrderDetailScreen extends StatelessWidget {
               Expanded(
                 child: ElevatedButton.icon(
                   onPressed: canAccept
-                      ? () => showOrderConfirmPrepSheet(context, order,
-                          popCallerOnSuccess: true)
+                      ? () => order.isPendingAcceptance
+                          ? showOrderAcceptDialog(context, order,
+                              popCallerOnSuccess: true)
+                          : showOrderConfirmPrepSheet(context, order,
+                              popCallerOnSuccess: true)
                       : () {
                           if (!canAcceptRx) {
                             ScaffoldMessenger.of(context).showSnackBar(
@@ -866,7 +939,7 @@ class OrderDetailScreen extends StatelessWidget {
                 if (!dialogCtx.mounted) return;
                 ScaffoldMessenger.of(dialogCtx).showSnackBar(
                   SnackBar(
-                    content: Text('Failed to approve prescription: $e'),
+                    content: Text(userMessage(e, fallback: 'Failed to approve prescription.')),
                     backgroundColor: AppTheme.error,
                   ),
                 );
@@ -947,7 +1020,7 @@ class OrderDetailScreen extends StatelessWidget {
                 if (!dialogCtx.mounted) return;
                 ScaffoldMessenger.of(dialogCtx).showSnackBar(
                   SnackBar(
-                    content: Text('Failed to reject prescription: $e'),
+                    content: Text(userMessage(e, fallback: 'Failed to reject prescription.')),
                     backgroundColor: AppTheme.error,
                   ),
                 );

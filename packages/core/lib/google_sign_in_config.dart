@@ -1,14 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
-String? _nonEmptyEnv(String key) {
-  final value = dotenv.env[key]?.trim();
-  return value == null || value.isEmpty ? null : value;
-}
+import 'config.dart';
 
 GoogleSignIn createGoogleSignIn() {
-  final googleClientId = _nonEmptyEnv('GOOGLE_CLIENT_ID');
+  final googleClientId = CoreConfig.googleClientId.trim().isEmpty
+      ? null
+      : CoreConfig.googleClientId.trim();
 
   return GoogleSignIn(
     clientId: kIsWeb ? googleClientId : null,

@@ -5,6 +5,7 @@ class WalletTx {
   final String currency;
   final String status;
   final DateTime createdAt;
+  final String? description;
 
   WalletTx(
       {required this.id,
@@ -12,7 +13,8 @@ class WalletTx {
       required this.amount,
       required this.currency,
       required this.status,
-      required this.createdAt});
+      required this.createdAt,
+      this.description});
 
   factory WalletTx.fromJson(Map j) => WalletTx(
         id: j['id'],
@@ -21,6 +23,7 @@ class WalletTx {
         currency: j['currency'] ?? 'NGN',
         status: j['status'] ?? 'success',
         createdAt: DateTime.parse(j['created_at']),
+        description: j['description']?.toString(),
       );
 }
 

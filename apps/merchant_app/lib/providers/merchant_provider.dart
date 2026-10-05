@@ -23,7 +23,7 @@ class MerchantProvider extends ChangeNotifier {
       final api = ApiClient(baseUrl: apiBase, authToken: _token);
       final response = await api.get('/merchant/profile');
       _profile = Merchant.fromJson(response['merchant']);
-      _commissionRate = (response['commission_rate'] as num).toDouble();
+      _commissionRate = (response['commission_rate'] as num?)?.toDouble() ?? 0.0;
     } catch (e) {
       debugPrint('Error fetching merchant profile: $e');
     } finally {

@@ -15,6 +15,10 @@ class CoreConfig {
         return const String.fromEnvironment('AGORA_APP_ID');
       case 'GOOGLE_CLIENT_ID':
         return const String.fromEnvironment('GOOGLE_CLIENT_ID');
+      case 'APPLE_SERVICE_ID':
+        return const String.fromEnvironment('APPLE_SERVICE_ID');
+      case 'APPLE_REDIRECT_URI':
+        return const String.fromEnvironment('APPLE_REDIRECT_URI');
       default:
         return '';
     }
@@ -31,7 +35,7 @@ class CoreConfig {
   // Laravel
   static String get apiBase => _env(
         'API_URL',
-        fallback: 'https://api.caplogdeliveries.com/api',
+        fallback: 'https://apii.caplogdeliveries.com/api',
       );
 
   // Pusher (if you use realtime)
@@ -47,7 +51,7 @@ class CoreConfig {
   // Google Maps (public key)
   static String get googleMapsApiKey => _env(
         'GOOGLE_MAPS_API_KEY',
-        fallback: '',
+        fallback: 'AIzaSyBKphvafROyiHO7vKqTMjAw-guwr_evMUo',
       );
 
   // Agora (public app id)
@@ -55,4 +59,9 @@ class CoreConfig {
 
   // Google Client ID (Web/Android/iOS)
   static String get googleClientId => _env('GOOGLE_CLIENT_ID', fallback: '');
+
+  // Apple Sign In web configuration
+  static String get appleServiceId => _env('APPLE_SERVICE_ID', fallback: '');
+  static String get appleRedirectUri =>
+      _env('APPLE_REDIRECT_URI', fallback: '');
 }

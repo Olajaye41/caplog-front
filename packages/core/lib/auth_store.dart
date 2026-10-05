@@ -1,15 +1,18 @@
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'auth_repository.dart';
+import 'utils/fcm_utils.dart';
 
 class AuthStore extends ChangeNotifier {
-  AuthStore(this._repo) {
+  AuthStore(this._repo, {http.Client? client}) : _client = client {
     _token = _repo.token;
     _user = _repo.user;
   }
 
   final AuthRepository _repo;
+  final http.Client? _client;
   String? _token;
   Map<String, dynamic>? _user;
 
@@ -22,10 +25,12 @@ class AuthStore extends ChangeNotifier {
     required String password,
     required String baseUrl,
     bool usePhone = false,
+    String? role,
   }) async {
     final payload = <String, dynamic>{
       'password': password,
       if (usePhone) 'phone': identifier else 'email': identifier,
+      if (role != null) 'role': role,
     };
     final api = ApiClient(baseUrl: baseUrl);
     final response = await api.post('/auth/login', payload);
@@ -94,6 +99,9 @@ class AuthStore extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    try {
+      await FcmUtils.deleteToken();
+    } catch (_) {}
     _token = null;
     _user = null;
     await _repo.clear();
@@ -102,7 +110,7 @@ class AuthStore extends ChangeNotifier {
 
   Future<void> refreshProfile({required String baseUrl}) async {
     if (_token == null) return;
-    final api = ApiClient(baseUrl: baseUrl, authToken: _token);
+    final api = ApiClient(baseUrl: baseUrl, authToken: _token, client: _client);
     final res = await api.get('/me');
     final normalized = _normalizeUserData(res);
     if (normalized != null) {

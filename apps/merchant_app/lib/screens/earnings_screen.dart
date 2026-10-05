@@ -1,6 +1,7 @@
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -9,7 +10,8 @@ import 'package:core/api_client.dart';
 import 'package:core/ui_primitives.dart';
 
 class MerchantEarningsScreen extends StatefulWidget {
-  const MerchantEarningsScreen({super.key});
+  final ApiClient? apiClient;
+  const MerchantEarningsScreen({super.key, this.apiClient});
 
   @override
   State<MerchantEarningsScreen> createState() => _MerchantEarningsScreenState();
@@ -17,6 +19,7 @@ class MerchantEarningsScreen extends StatefulWidget {
 
 class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
   bool _loading = true;
+  bool _hasLoaded = false;
   String? _error;
   String _currency = 'NGN';
   double _weekTotal = 0;
@@ -30,6 +33,7 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -37,7 +41,7 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
 
     final auth = context.read<AuthStore>();
     final token = auth.token;
-    if (token == null) {
+    if (token == null && widget.apiClient == null) {
       setState(() {
         _loading = false;
         _error = 'Not authenticated';
@@ -45,7 +49,7 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
       return;
     }
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
 
     try {
       final results = await Future.wait([
@@ -53,17 +57,19 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
       ]);
 
       final earnings = safeMap(results[0]);
-      
+
       final weekTotal = _readDouble(earnings['week_total']) ?? 0;
       final currency = earnings['currency']?.toString() ?? 'NGN';
       final orders = (earnings['orders'] as List?) ?? const [];
 
       final now = DateTime.now();
-      
+
       final completedOrders = orders
           .whereType<Map>()
           .map(safeMap)
-          .where((o) => (o['status'] ?? '').toString() == 'delivered' || (o['status'] ?? '').toString() == 'completed')
+          .where((o) =>
+              (o['status'] ?? '').toString() == 'delivered' ||
+              (o['status'] ?? '').toString() == 'completed')
           .toList();
 
       final weekSeries = _buildWeekSeries(completedOrders, now);
@@ -75,12 +81,13 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
         _weekTotal = weekTotal;
         _weekSeries = weekSeries;
         _recentOrders = recentOrders;
+        _hasLoaded = true;
         _loading = false;
       });
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userFacingError(err);
         _loading = false;
       });
     }
@@ -93,57 +100,89 @@ class _MerchantEarningsScreenState extends State<MerchantEarningsScreen> {
         children: [
           PremiumHeader(
             title: 'Earnings',
-            subtitle: 'This week: ${formatMoney(_weekTotal, currency: _currency)}',
-            onBack: () => Navigator.maybePop(context),
-            bottom: GradientCard(
-              colors: [Colors.white.withOpacity(0.15), Colors.white.withOpacity(0.05)],
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('WEEKLY REVENUE', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w800, fontSize: 10, letterSpacing: 1.2)),
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(_currency, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 4),
-                      AnimatedCounter(
-                        value: _weekTotal,
-                        style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1),
-                        decimals: 0,
-                      ),
+            subtitle: _hasLoaded
+                ? 'This week: ${formatMoney(_weekTotal, currency: _currency)}'
+                : (_error != null ? 'Earnings unavailable' : 'Loading earnings...'),
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
+            bottom: _hasLoaded
+                ? GradientCard(
+                    colors: [
+                      Colors.white.withValues(alpha: 0.15),
+                      Colors.white.withValues(alpha: 0.05)
                     ],
-                  ),
-                ],
-              ),
-            ),
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('WEEKLY REVENUE',
+                            style: TextStyle(
+                                color: Colors.white70,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 10,
+                                letterSpacing: 1.2)),
+                        const SizedBox(height: 8),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Text(_currency,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(width: 4),
+                            AnimatedCounter(
+                              value: _weekTotal,
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 36,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -1),
+                              decimals: 0,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )
+                : null,
           ),
           Expanded(
-            child: _loading
+            child: _loading && !_hasLoaded
                 ? const Center(child: ShimmerLoader(height: 200))
                 : RefreshIndicator(
                     onRefresh: _load,
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
-                      children: [
-                        if (_error != null)
-                          SurfaceCard(
-                            color: Colors.redAccent.withOpacity(0.05),
-                            child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
-                          ),
-                        
-                        _SectionHeader(title: 'Weekly Breakdown'),
-                        _ChartCard(series: _weekSeries, currency: _currency),
-                        
-                        const SizedBox(height: 32),
-                        _SectionHeader(title: 'Recent Transactions'),
-                        if (_recentOrders.isEmpty)
-                          const Center(child: Text('No recent transactions', style: TextStyle(color: AppTheme.muted)))
-                        else
-                          ..._recentOrders.map((order) => _OrderRow(order: order, currency: _currency)),
-                      ],
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 800),
+                        child: ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
+                          children: [
+                            if (_error != null)
+                              NetworkErrorNotice(
+                                message: _error!,
+                                stale: _hasLoaded,
+                                onRetry: _load,
+                                onSignIn: isAuthError(_error)
+                                    ? () => Navigator.pushNamed(context, '/login')
+                                    : null,
+                              ),
+                            if (_hasLoaded) ...[
+                              const _SectionHeader(title: 'Weekly Breakdown'),
+                              _ChartCard(series: _weekSeries, currency: _currency),
+                              const SizedBox(height: 32),
+                              const _SectionHeader(title: 'Recent Transactions'),
+                              if (_recentOrders.isEmpty)
+                                const Center(
+                                    child: Text('No recent transactions',
+                                        style: TextStyle(color: AppTheme.muted)))
+                              else
+                                ..._recentOrders.map((order) =>
+                                    _OrderRow(order: order, currency: _currency)),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
                   ),
           ),
@@ -162,7 +201,11 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 16, left: 4),
       child: Text(
         title.toUpperCase(),
-        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: AppTheme.muted, letterSpacing: 1.1),
+        style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 13,
+            color: AppTheme.muted,
+            letterSpacing: 1.1),
       ),
     );
   }
@@ -175,35 +218,44 @@ class _ChartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxValue = series.isEmpty ? 0.0 : series.map((e) => e.amount).reduce((a, b) => a > b ? a : b);
+    final maxValue = series.isEmpty
+        ? 0.0
+        : series.map((e) => e.amount).reduce((a, b) => a > b ? a : b);
     return SurfaceCard(
       padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Revenue per day', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const Text('Revenue per day',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           const SizedBox(height: 24),
           SizedBox(
             height: 140,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
-              children: series.map((item) => Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Container(
-                      height: maxValue > 0 ? (item.amount / maxValue) * 100 : 4,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(item.label, style: const TextStyle(fontSize: 10, color: AppTheme.muted)),
-                  ],
-                ),
-              )).toList(),
+              children: series
+                  .map((item) => Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Container(
+                              height: maxValue > 0
+                                  ? (item.amount / maxValue) * 100
+                                  : 4,
+                              margin: const EdgeInsets.symmetric(horizontal: 4),
+                              decoration: BoxDecoration(
+                                color: AppTheme.primary,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(item.label,
+                                style: const TextStyle(
+                                    fontSize: 10, color: AppTheme.muted)),
+                          ],
+                        ),
+                      ))
+                  .toList(),
             ),
           ),
         ],
@@ -222,7 +274,7 @@ class _OrderRow extends StatelessWidget {
     final total = _readDouble(order['total']) ?? 0;
     final id = order['id'];
     final date = _parseDate(order['created_at']);
-    
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: SurfaceCard(
@@ -232,12 +284,18 @@ class _OrderRow extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Order #$id', style: const TextStyle(fontWeight: FontWeight.bold)),
-                if (date != null) Text('${date.day}/${date.month} ${date.hour}:${date.minute}', style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+                Text('Order #$id',
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                if (date != null)
+                  Text('${date.day}/${date.month} ${date.hour}:${date.minute}',
+                      style:
+                          const TextStyle(fontSize: 12, color: AppTheme.muted)),
               ],
             ),
             const Spacer(),
-            Text(formatMoney(total, currency: currency), style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.primary)),
+            Text(formatMoney(total, currency: currency),
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, color: AppTheme.primary)),
           ],
         ),
       ),
@@ -251,7 +309,8 @@ class _DailyEarnings {
   _DailyEarnings(this.label, this.amount);
 }
 
-List<_DailyEarnings> _buildWeekSeries(List<Map<String, dynamic>> orders, DateTime now) {
+List<_DailyEarnings> _buildWeekSeries(
+    List<Map<String, dynamic>> orders, DateTime now) {
   final labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   final List<_DailyEarnings> series = [];
   for (int i = 6; i >= 0; i--) {
@@ -260,7 +319,10 @@ List<_DailyEarnings> _buildWeekSeries(List<Map<String, dynamic>> orders, DateTim
     double dayTotal = 0;
     for (var o in orders) {
       final od = _parseDate(o['created_at']);
-      if (od != null && od.year == date.year && od.month == date.month && od.day == date.day) {
+      if (od != null &&
+          od.year == date.year &&
+          od.month == date.month &&
+          od.day == date.day) {
         dayTotal += _readDouble(o['total']) ?? 0;
       }
     }

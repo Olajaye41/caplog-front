@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:core/api_client.dart';
 import 'package:core/models/merchant_order.dart';
 import 'package:core/services/polling.dart';
+import 'package:core/services/ringtone_service.dart';
 import 'package:core/socket_service.dart';
+import 'package:core/user_message.dart';
 import '../api_config.dart';
 import '../services/merchant_badge_store.dart';
 
@@ -10,6 +13,10 @@ class OrderQueueProvider extends ChangeNotifier {
   String _token;
   int _merchantId;
   MerchantBadgeStore? _badgeStore;
+  final VoidCallback _startRinging;
+  final VoidCallback _stopRinging;
+  final Set<int> _mutedPendingOrderIds = <int>{};
+  bool _isRinging = false;
 
   void updateAuth(String token, int merchantId, [MerchantBadgeStore? badgeStore]) {
     final changed = _token != token || _merchantId != merchantId;
@@ -24,25 +31,38 @@ class OrderQueueProvider extends ChangeNotifier {
           '[OrderQueue] Auth updated — starting poller for merchant $merchantId');
       _poller.start(runImmediately: true);
       _subscribeToSocket();
+      unawaited(fetchHistory().catchError((_) => <MerchantOrder>[]));
     }
   }
 
   List<MerchantOrder> _pendingOrders = [];
   List<MerchantOrder> _preparingOrders = [];
   List<MerchantOrder> _readyOrders = [];
+  List<MerchantOrder> _historyOrders = [];
   final Set<int> _confirmingOrderIds = <int>{};
   final bool _isLoading = false;
+  bool _isLoadingHistory = false;
   String? _lastFetchError;
+  String? _historyError;
   late Poller<Map<String, List<MerchantOrder>>> _poller;
 
-  OrderQueueProvider(this._token, this._merchantId, [this._badgeStore]) {
+  OrderQueueProvider(
+    this._token,
+    this._merchantId, [
+    this._badgeStore,
+    VoidCallback? startRinging,
+    VoidCallback? stopRinging,
+  ])  : _startRinging = startRinging ?? RingtoneService.start,
+        _stopRinging = stopRinging ?? RingtoneService.stop {
     _poller = Poller(
       fn: _fetchOrders,
       interval: const Duration(seconds: 15),
       onData: (data) {
-        _pendingOrders = data['pending'] ?? [];
-        _preparingOrders = data['preparing'] ?? [];
-        _readyOrders = data['ready'] ?? [];
+        _applyOrders(
+          pending: data['pending'] ?? [],
+          preparing: data['preparing'] ?? [],
+          ready: data['ready'] ?? [],
+        );
         _lastFetchError = null;
         _badgeStore?.setPendingOrders(_pendingOrders.length);
         notifyListeners();
@@ -53,8 +73,74 @@ class OrderQueueProvider extends ChangeNotifier {
   List<MerchantOrder> get pendingOrders => _pendingOrders;
   List<MerchantOrder> get preparingOrders => _preparingOrders;
   List<MerchantOrder> get readyOrders => _readyOrders;
+  List<MerchantOrder> get historyOrders => _historyOrders;
   bool get isLoading => _isLoading;
+  bool get isLoadingHistory => _isLoadingHistory;
+  bool get isRinging => _isRinging;
+  String? get historyError => _historyError;
   bool isConfirming(int orderId) => _confirmingOrderIds.contains(orderId);
+
+  void _updateRingingState() {
+    final paidPendingIds = _pendingOrders.where((o) => o.isPaid).map((o) => o.id).toSet();
+    if (paidPendingIds.isEmpty) {
+      if (_isRinging) {
+        _isRinging = false;
+        _stopRinging();
+      }
+      _mutedPendingOrderIds.clear();
+    } else {
+      final hasUnmuted = paidPendingIds.any((id) => !_mutedPendingOrderIds.contains(id));
+      if (hasUnmuted) {
+        if (!_isRinging) {
+          _isRinging = true;
+          _startRinging();
+        }
+      } else {
+        if (_isRinging) {
+          _isRinging = false;
+          _stopRinging();
+        }
+      }
+    }
+  }
+
+  void _applyOrders({
+    required List<MerchantOrder> pending,
+    required List<MerchantOrder> preparing,
+    required List<MerchantOrder> ready,
+  }) {
+    _pendingOrders = pending;
+    _preparingOrders = preparing;
+    _readyOrders = ready;
+    _updateRingingState();
+  }
+
+  void mute() {
+    _mutedPendingOrderIds.addAll(_pendingOrders.where((o) => o.isPaid).map((o) => o.id));
+    if (_isRinging) {
+      _isRinging = false;
+      _stopRinging();
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void setOrdersForTesting({
+    List<MerchantOrder>? pending,
+    List<MerchantOrder>? preparing,
+    List<MerchantOrder>? ready,
+    List<MerchantOrder>? history,
+  }) {
+    _applyOrders(
+      pending: pending ?? _pendingOrders,
+      preparing: preparing ?? _preparingOrders,
+      ready: ready ?? _readyOrders,
+    );
+    if (history != null) {
+      _historyOrders = history;
+    }
+    notifyListeners();
+  }
 
   void init() {
     if (_token.isEmpty || _merchantId == 0) {
@@ -63,10 +149,15 @@ class OrderQueueProvider extends ChangeNotifier {
     }
     _poller.start(runImmediately: true);
     _subscribeToSocket();
+    unawaited(fetchHistory().catchError((_) => <MerchantOrder>[]));
   }
 
   @override
   void dispose() {
+    if (_isRinging) {
+      _isRinging = false;
+      _stopRinging();
+    }
     _poller.stop();
     _unsubscribeFromSocket();
     super.dispose();
@@ -110,7 +201,7 @@ class OrderQueueProvider extends ChangeNotifier {
             .toList(),
       };
     } catch (e, st) {
-      _lastFetchError = e.toString();
+      _lastFetchError = userMessage(e, fallback: 'Unable to fetch orders right now.');
       debugPrint('[OrderQueue] Fetch error: $e\n$st');
       return {'pending': [], 'preparing': [], 'ready': []};
     }
@@ -121,6 +212,7 @@ class OrderQueueProvider extends ChangeNotifier {
   void refresh() {
     if (_token.isEmpty || _merchantId == 0) return;
     _poller.start(runImmediately: true);
+    unawaited(fetchHistory().catchError((_) => <MerchantOrder>[]));
   }
 
   Future<void> _subscribeToSocket() async {
@@ -155,12 +247,24 @@ class OrderQueueProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> acceptOrder(int orderId) async {
+    try {
+      final api = ApiClient(baseUrl: apiBase, authToken: _token);
+      await api.post('/merchant/orders/$orderId/accept', {});
+      refresh();
+    } catch (e) {
+      debugPrint('Error accepting order: $e');
+      rethrow;
+    }
+  }
+
   Future<void> declineOrder(int orderId) async {
     try {
       final api = ApiClient(baseUrl: apiBase, authToken: _token);
       await api.post('/merchant/orders/$orderId/decline', {});
       _pendingOrders =
           _pendingOrders.where((order) => order.id != orderId).toList();
+      _updateRingingState();
       notifyListeners();
       refresh();
     } catch (e) {
@@ -170,11 +274,39 @@ class OrderQueueProvider extends ChangeNotifier {
   }
 
   Future<List<MerchantOrder>> fetchHistory() async {
-    final api = ApiClient(baseUrl: apiBase, authToken: _token);
-    final response = await api.get('/merchant/orders/history');
-    return (response['orders'] as List? ?? [])
-        .map((j) => MerchantOrder.fromJson(Map<String, dynamic>.from(j)))
-        .toList();
+    if (_token.isEmpty || _merchantId == 0) {
+      debugPrint('[OrderQueue] Skipping fetchHistory — no token/merchantId');
+      _historyOrders = [];
+      _isLoadingHistory = false;
+      notifyListeners();
+      return [];
+    }
+    _isLoadingHistory = true;
+    _historyError = null;
+    notifyListeners();
+    try {
+      final api = ApiClient(baseUrl: apiBase, authToken: _token);
+      final response = await api.get('/merchant/orders/history');
+      final orders = (response['orders'] as List? ?? [])
+          .map((j) {
+            try {
+              return MerchantOrder.fromJson(Map<String, dynamic>.from(j));
+            } catch (e) {
+              debugPrint('[OrderQueue] Failed to parse history order: $j — $e');
+              return null;
+            }
+          })
+          .whereType<MerchantOrder>()
+          .toList();
+      _historyOrders = orders;
+      return orders;
+    } catch (e) {
+      _historyError = userMessage(e, fallback: 'Unable to fetch order history right now.');
+      rethrow;
+    } finally {
+      _isLoadingHistory = false;
+      notifyListeners();
+    }
   }
 
   Future<void> markReady(int orderId) async {

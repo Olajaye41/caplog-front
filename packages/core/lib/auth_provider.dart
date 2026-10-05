@@ -1,7 +1,6 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'auth_repository.dart';
 
 class UserModel {
   final int id;
@@ -22,10 +21,10 @@ class AuthProvider extends ChangeNotifier {
   UserModel? user;
 
   Future<void> load() async {
-    final sp = await SharedPreferences.getInstance();
-    token = sp.getString('token');
-    final u = sp.getString('user');
-    if (u != null) user = UserModel.fromJson(jsonDecode(u));
+    await AuthRepository.instance.init();
+    token = AuthRepository.instance.token;
+    final storedUser = AuthRepository.instance.user;
+    if (storedUser != null) user = UserModel.fromJson(storedUser);
     notifyListeners();
   }
 
@@ -38,9 +37,7 @@ class AuthProvider extends ChangeNotifier {
     final res = await ApiService().post('auth/login', body);
     token = res['token'];
     user = UserModel.fromJson(res['user']);
-    final sp = await SharedPreferences.getInstance();
-    await sp.setString('token', token!);
-    await sp.setString('user', jsonEncode(res['user']));
+    await AuthRepository.instance.saveAuth(token!, res['user']);
     notifyListeners();
     return true;
   }
@@ -48,9 +45,7 @@ class AuthProvider extends ChangeNotifier {
   Future<void> logout() async {
     token = null;
     user = null;
-    final sp = await SharedPreferences.getInstance();
-    await sp.remove('token');
-    await sp.remove('user');
+    await AuthRepository.instance.clear();
     notifyListeners();
   }
 }

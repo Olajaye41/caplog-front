@@ -72,6 +72,7 @@ class _MerchantSplashScreenState extends State<MerchantSplashScreen>
       debugPrint('Merchant splash update check failed: $error');
     }
     if (!mounted || !canContinue) return;
+    AppUpdatePrompt.triggerOtaCheck(context);
 
     if (auth.isLoggedIn) {
       final user = auth.user;

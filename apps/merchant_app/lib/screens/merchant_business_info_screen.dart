@@ -5,33 +5,39 @@ import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
+import 'package:core/user_message.dart';
 import 'package:core/widgets/address_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:http/http.dart' as http;
 import '../api_config.dart';
+import '../widgets/business_category_picker.dart';
 
 class MerchantBusinessInfoScreen extends StatefulWidget {
   const MerchantBusinessInfoScreen({super.key});
 
   @override
-  State<MerchantBusinessInfoScreen> createState() => _MerchantBusinessInfoScreenState();
+  State<MerchantBusinessInfoScreen> createState() =>
+      _MerchantBusinessInfoScreenState();
 }
 
-class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen> {
+class _MerchantBusinessInfoScreenState
+    extends State<MerchantBusinessInfoScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameCtrl = TextEditingController();
   final _addressCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
-  
-  int? _categoryId;
+
+  List<int> _categoryIds = [];
+  List<int> _initialCategoryIds = [];
+  bool _isApproved = false;
   List<dynamic> _categories = [];
   bool _loading = true;
   bool _saving = false;
   double? _lat;
   double? _lng;
-  
+
   File? _logoFile;
   File? _bannerFile;
   String? _logoUrl;
@@ -47,10 +53,10 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
     try {
       final token = context.read<AuthStore>().token;
       final api = ApiClient(baseUrl: apiBase, authToken: token);
-      
+
       // Fetch categories and profile in parallel
       final results = await Future.wait([
-        api.get('/merchants?lat=6.5244&lng=3.3792'),
+        api.get('/merchant-categories').catchError((_) => api.get('/merchants?featured=true')),
         api.get('/merchant/profile'),
       ]);
 
@@ -64,7 +70,9 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
         _addressCtrl.text = merchant['address'] ?? '';
         _phoneCtrl.text = merchant['phone'] ?? '';
         _descCtrl.text = merchant['description'] ?? '';
-        _categoryId = merchant['business_category_id'];
+        _categoryIds = BusinessCategoryPicker.idsFromMerchant(merchant);
+        _initialCategoryIds = List<int>.from(_categoryIds);
+        _isApproved = merchant['approval_status'] == 'approved';
         _lat = merchant['lat'];
         _lng = merchant['lng'];
         _logoUrl = merchant['logo_url'];
@@ -79,7 +87,8 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
 
   Future<void> _pickImage(bool isLogo) async {
     final picker = ImagePicker();
-    final picked = await picker.pickImage(source: ImageSource.gallery, imageQuality: 70);
+    final picked =
+        await picker.pickImage(source: ImageSource.gallery, imageQuality: 70);
     if (picked != null) {
       setState(() {
         if (isLogo) {
@@ -92,44 +101,57 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
   }
 
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate() || _categoryId == null) return;
+    if (!_formKey.currentState!.validate() || _categoryIds.isEmpty) return;
+    if (_lat == null || _lng == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select your business location on the map')),
+      );
+      return;
+    }
 
     setState(() => _saving = true);
     try {
       final token = context.read<AuthStore>().token;
-      
+
       // Use MultiPart request for images
       final uri = Uri.parse('$apiBase/merchant/onboarding/profile');
       final request = http.MultipartRequest('POST', uri)
         ..headers['Authorization'] = 'Bearer $token'
         ..headers['Accept'] = 'application/json'
         ..fields['business_name'] = _nameCtrl.text
-        ..fields['business_category_id'] = _categoryId.toString()
         ..fields['address'] = _addressCtrl.text
         ..fields['phone'] = _phoneCtrl.text
         ..fields['description'] = _descCtrl.text
-        ..fields['lat'] = (_lat ?? 6.5244).toString()
-        ..fields['lng'] = (_lng ?? 3.3792).toString();
+        ..fields['lat'] = _lat!.toString()
+        ..fields['lng'] = _lng!.toString();
+      // Indexed keys: multipart fields can't repeat, and Laravel reads these as an array.
+      for (var i = 0; i < _categoryIds.length; i++) {
+        request.fields['business_category_ids[$i]'] = _categoryIds[i].toString();
+      }
 
       if (_logoFile != null) {
-        request.files.add(await http.MultipartFile.fromPath('logo', _logoFile!.path));
+        request.files
+            .add(await http.MultipartFile.fromPath('logo', _logoFile!.path));
       }
       if (_bannerFile != null) {
-        request.files.add(await http.MultipartFile.fromPath('banner', _bannerFile!.path));
+        request.files.add(
+            await http.MultipartFile.fromPath('banner', _bannerFile!.path));
       }
 
       final response = await request.send();
       final resBody = await response.stream.bytesToString();
-      
+
       if (response.statusCode >= 200 && response.statusCode < 300) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Business information updated')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Business information updated')));
         Navigator.pop(context);
       } else {
         throw Exception(resBody);
       }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(userMessage(e, fallback: 'Unable to save business info right now.'))));
     } finally {
       setState(() => _saving = false);
     }
@@ -144,87 +166,103 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
           PremiumHeader(
             title: 'Business Info',
             subtitle: 'Update your store identity and location',
-            onBack: () => Navigator.pop(context),
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
           ),
           Expanded(
-            child: _loading 
-              ? const Center(child: CircularProgressIndicator())
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildImagePickers(),
-                        const SizedBox(height: 32),
-                        TextFormField(
-                          controller: _nameCtrl,
-                          decoration: const InputDecoration(labelText: 'Business Name', prefixIcon: Icon(Icons.storefront_rounded)),
-                          validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-                        ),
-                        const SizedBox(height: 16),
-                        DropdownButtonFormField<int>(
-                          value: _categoryId,
-                          items: _categories.map((c) => DropdownMenuItem<int>(
-                            value: c['id'], 
-                            child: Text(c['name'])
-                          )).toList(),
-                          onChanged: (v) => setState(() => _categoryId = v),
-                          decoration: const InputDecoration(labelText: 'Business Category', prefixIcon: Icon(Icons.category_outlined)),
-                          validator: (v) => v == null ? 'Required' : null,
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _addressCtrl,
-                          readOnly: true,
-                          onTap: () async {
-                            final result = await AddressPicker.show(
-                              context,
-                              initialAddress: _addressCtrl.text,
-                              initialLat: _lat,
-                              initialLng: _lng,
-                            );
-                            if (result != null) {
-                              setState(() {
-                                _addressCtrl.text = result.placeName;
-                                _lat = result.latitude;
-                                _lng = result.longitude;
-                              });
-                            }
-                          },
-                          decoration: const InputDecoration(
-                            labelText: 'Business Address', 
-                            prefixIcon: Icon(Icons.location_on_outlined),
-                            suffixIcon: Icon(Icons.map_outlined),
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 680),
+                        child: Form(
+                          key: _formKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildImagePickers(),
+                          const SizedBox(height: 32),
+                          TextFormField(
+                            controller: _nameCtrl,
+                            decoration: const InputDecoration(
+                                labelText: 'Business Name',
+                                prefixIcon: Icon(Icons.storefront_rounded)),
+                            validator: (v) =>
+                                (v == null || v.isEmpty) ? 'Required' : null,
                           ),
-                          validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _phoneCtrl,
-                          keyboardType: TextInputType.phone,
-                          decoration: const InputDecoration(labelText: 'Business Phone', prefixIcon: Icon(Icons.phone_outlined)),
-                          validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _descCtrl,
-                          maxLines: 3,
-                          decoration: const InputDecoration(labelText: 'Store Description', alignLabelWithHint: true),
-                        ),
-                        const SizedBox(height: 40),
-                        ElevatedButton(
-                          onPressed: _saving ? null : _submit,
-                          child: _saving 
-                            ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) 
-                            : const Text('Save Changes'),
-                        ),
-                      ],
+                          const SizedBox(height: 16),
+                          BusinessCategoryPicker(
+                            categories: _categories,
+                            selectedIds: _categoryIds,
+                            initialIds: _initialCategoryIds,
+                            warnOnRestrictedAdd: _isApproved,
+                            onChanged: (ids) =>
+                                setState(() => _categoryIds = ids),
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _addressCtrl,
+                            readOnly: true,
+                            onTap: () async {
+                              final result = await AddressPicker.show(
+                                context,
+                                initialAddress: _addressCtrl.text,
+                                initialLat: _lat,
+                                initialLng: _lng,
+                              );
+                              if (result != null) {
+                                setState(() {
+                                  _addressCtrl.text = result.placeName;
+                                  _lat = result.latitude;
+                                  _lng = result.longitude;
+                                });
+                              }
+                            },
+                            decoration: const InputDecoration(
+                              labelText: 'Business Address',
+                              prefixIcon: Icon(Icons.location_on_outlined),
+                              suffixIcon: Icon(Icons.map_outlined),
+                            ),
+                            validator: (v) =>
+                                (v == null || v.isEmpty) ? 'Required' : null,
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _phoneCtrl,
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                                labelText: 'Business Phone',
+                                prefixIcon: Icon(Icons.phone_outlined)),
+                            validator: (v) =>
+                                (v == null || v.isEmpty) ? 'Required' : null,
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _descCtrl,
+                            maxLines: 3,
+                            decoration: const InputDecoration(
+                                labelText: 'Store Description',
+                                alignLabelWithHint: true),
+                          ),
+                          const SizedBox(height: 40),
+                          ElevatedButton(
+                            onPressed: _saving ? null : _submit,
+                            child: _saving
+                                ? const SizedBox(
+                                    height: 20,
+                                    width: 20,
+                                    child: CircularProgressIndicator(
+                                        color: Colors.white, strokeWidth: 2))
+                                : const Text('Save Changes'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-          ),
+              ),
+      ),
         ],
       ),
     );
@@ -242,28 +280,38 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
             decoration: BoxDecoration(
               color: AppTheme.surfaceVariant,
               borderRadius: BorderRadius.circular(16),
-              image: _bannerFile != null 
-                ? DecorationImage(image: FileImage(_bannerFile!), fit: BoxFit.cover)
-                : (_bannerUrl != null ? DecorationImage(image: CachedNetworkImageProvider(_bannerUrl!), fit: BoxFit.cover) : null),
+              image: _bannerFile != null
+                  ? DecorationImage(
+                      image: FileImage(_bannerFile!), fit: BoxFit.cover)
+                  : (_bannerUrl != null
+                      ? DecorationImage(
+                          image: CachedNetworkImageProvider(_bannerUrl!),
+                          fit: BoxFit.cover)
+                      : null),
             ),
-            child: _bannerFile == null && _bannerUrl == null 
-              ? const Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.add_photo_alternate_rounded, color: AppTheme.muted, size: 32),
-                    SizedBox(height: 8),
-                    Text('Add Store Banner', style: TextStyle(color: AppTheme.muted, fontSize: 12)),
-                  ],
-                )
-              : Align(
-                  alignment: Alignment.topRight,
-                  child: Container(
-                    margin: const EdgeInsets.all(8),
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
-                    child: const Icon(Icons.edit_rounded, color: Colors.white, size: 14),
+            child: _bannerFile == null && _bannerUrl == null
+                ? const Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.add_photo_alternate_rounded,
+                          color: AppTheme.muted, size: 32),
+                      SizedBox(height: 8),
+                      Text('Add Store Banner',
+                          style:
+                              TextStyle(color: AppTheme.muted, fontSize: 12)),
+                    ],
+                  )
+                : Align(
+                    alignment: Alignment.topRight,
+                    child: Container(
+                      margin: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(
+                          color: Colors.black45, shape: BoxShape.circle),
+                      child: const Icon(Icons.edit_rounded,
+                          color: Colors.white, size: 14),
+                    ),
                   ),
-                ),
           ),
         ),
         const SizedBox(height: 16),
@@ -281,18 +329,26 @@ class _MerchantBusinessInfoScreenState extends State<MerchantBusinessInfoScreen>
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 4),
                   boxShadow: AppTheme.shadowSm,
-                  image: _logoFile != null 
-                    ? DecorationImage(image: FileImage(_logoFile!), fit: BoxFit.cover)
-                    : (_logoUrl != null ? DecorationImage(image: CachedNetworkImageProvider(_logoUrl!), fit: BoxFit.cover) : null),
+                  image: _logoFile != null
+                      ? DecorationImage(
+                          image: FileImage(_logoFile!), fit: BoxFit.cover)
+                      : (_logoUrl != null
+                          ? DecorationImage(
+                              image: CachedNetworkImageProvider(_logoUrl!),
+                              fit: BoxFit.cover)
+                          : null),
                 ),
-                child: _logoFile == null && _logoUrl == null 
-                  ? const Icon(Icons.add_a_photo_rounded, color: AppTheme.primary, size: 28)
-                  : null,
+                child: _logoFile == null && _logoUrl == null
+                    ? const Icon(Icons.add_a_photo_rounded,
+                        color: AppTheme.primary, size: 28)
+                    : null,
               ),
               Container(
                 padding: const EdgeInsets.all(6),
-                decoration: const BoxDecoration(color: AppTheme.primary, shape: BoxShape.circle),
-                child: const Icon(Icons.edit_rounded, color: Colors.white, size: 12),
+                decoration: const BoxDecoration(
+                    color: AppTheme.primary, shape: BoxShape.circle),
+                child: const Icon(Icons.edit_rounded,
+                    color: Colors.white, size: 12),
               ),
             ],
           ),

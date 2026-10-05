@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+
+import '../utils/bool_parse.dart';
+
 enum MerchantOrderStatus {
   pending,
   confirmed,
@@ -10,6 +15,7 @@ enum MerchantOrderStatus {
 
   static MerchantOrderStatus fromString(String s) {
     final result = switch (s) {
+      'pending' => pending,
       'confirmed' => confirmed,
       'preparing' => preparing,
       'ready_for_pickup' => readyForPickup,
@@ -39,6 +45,8 @@ class MerchantOrder {
   final int? estimatedPrepMinutes;
   final int? rideId;
   final Map<String, dynamic>? ride;
+  /// Server-computed: still preparing well past its estimate, so the customer may cancel for a refund.
+  final bool isOverdue;
   final DateTime createdAt;
   final DateTime? confirmedAt;
   final String? groupReference;
@@ -51,6 +59,14 @@ class MerchantOrder {
   final String paymentStatus;
   final String? paymentMethod;
   final String? paymentReference;
+  final String? authorizationUrl;
+  final DateTime? paidAt;
+  final int? autoDeclineMinutes;
+  /// Whether this order requires explicit merchant acceptance before the customer is asked to pay.
+  final bool acceptanceRequired;
+  /// 'not_required' | 'pending' | 'accepted' | 'declined'
+  final String acceptanceStatus;
+  final DateTime? acceptedAt;
 
   MerchantOrder({
     required this.id,
@@ -67,6 +83,7 @@ class MerchantOrder {
     this.estimatedPrepMinutes,
     this.rideId,
     this.ride,
+    this.isOverdue = false,
     required this.createdAt,
     this.confirmedAt,
     this.groupReference,
@@ -79,9 +96,21 @@ class MerchantOrder {
     this.paymentStatus = 'pending',
     this.paymentMethod,
     this.paymentReference,
+    this.authorizationUrl,
+    this.paidAt,
+    this.autoDeclineMinutes,
+    this.acceptanceRequired = false,
+    this.acceptanceStatus = 'not_required',
+    this.acceptedAt,
   });
 
   bool get isPaid => paymentStatus == 'paid';
+
+  /// True when the merchant has explicitly accepted this order (pre-payment acceptance flow).
+  bool get isAccepted => acceptanceStatus == 'accepted' || !acceptanceRequired;
+
+  /// True when awaiting the merchant's accept/decline decision.
+  bool get isPendingAcceptance => acceptanceRequired && acceptanceStatus == 'pending';
 
   bool get isPrescriptionApproved =>
       !requiresPrescription || prescriptionStatus == 'approved';
@@ -100,6 +129,13 @@ class MerchantOrder {
 
   /// True when the order is ready for pickup immediately without kitchen preparation.
   bool get isReadyImmediately => estimatedPrepMinutes == 0;
+
+  /// A courier is attached and still live; a cancelled ride is not one.
+  bool get hasActiveRide {
+    if (rideId == null) return false;
+    final status = ride?['status']?.toString();
+    return status != 'cancelled' && status != 'canceled';
+  }
 
   /// Max suggested prep minutes among items in the order.
   int get suggestedPrepMinutes {
@@ -148,6 +184,7 @@ class MerchantOrder {
               : int.tryParse(j['ride_id'].toString()))
           : null,
       ride: j['ride'] is Map ? Map<String, dynamic>.from(j['ride']) : null,
+      isOverdue: j['is_overdue'] == true,
       createdAt: j['created_at'] != null
           ? DateTime.tryParse(j['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -155,45 +192,66 @@ class MerchantOrder {
           ? DateTime.tryParse(j['confirmed_at'].toString())
           : null,
       groupReference: j['group_reference']?.toString(),
-      isGroupPrimary: j['is_group_primary'] == true ||
-          j['is_group_primary'] == 1 ||
-          j['is_group_primary']?.toString() == '1' ||
-          j['is_group_primary']?.toString() == 'true',
+      isGroupPrimary: j['is_group_primary'] != null
+          ? parseLooseBool(j['is_group_primary'])
+          : true,
       groupDeliveryFee: j['group_delivery_fee'] != null
           ? double.tryParse(j['group_delivery_fee'].toString())
           : null,
-      requiresPrescription: j['requires_prescription'] == true ||
-          j['requires_prescription'] == 1 ||
-          j['requires_prescription']?.toString() == '1' ||
-          j['requires_prescription']?.toString() == 'true',
+      requiresPrescription: parseLooseBool(j['requires_prescription']),
       prescriptionPhotoUrl: (j['prescription_photo_url'] ?? j['prescription_photo_path'])?.toString(),
       prescriptionStatus: j['prescription_status']?.toString() ?? 'none',
       pharmacistNotes: j['pharmacist_notes']?.toString(),
       paymentStatus: j['payment_status']?.toString() ?? 'pending',
       paymentMethod: j['payment_method_id']?.toString() ?? j['payment_method']?.toString(),
       paymentReference: j['payment_reference']?.toString(),
+      authorizationUrl: j['authorization_url']?.toString(),
+      paidAt: j['paid_at'] != null
+          ? DateTime.tryParse(j['paid_at'].toString())
+          : null,
+      autoDeclineMinutes: j['auto_decline_minutes'] is num
+          ? (j['auto_decline_minutes'] as num).toInt()
+          : int.tryParse(j['auto_decline_minutes']?.toString() ?? ''),
+      acceptanceRequired: parseLooseBool(j['acceptance_required']),
+      acceptanceStatus: j['acceptance_status']?.toString() ?? 'not_required',
+      acceptedAt: j['accepted_at'] != null
+          ? DateTime.tryParse(j['accepted_at'].toString())
+          : null,
     );
   }
 }
 
 class MerchantOrderItem {
   final int id;
+  final int? menuItemId;
+  final int? variantId;
   final String name;
   final double price;
+  final double? basePrice;
+  final double? optionsTotal;
   final int quantity;
   final String? notes;
+  final List<dynamic>? selectedOptions;
+  final String? _optionsSummary;
   final Map<String, dynamic>? itemSnapshot;
 
   MerchantOrderItem({
     required this.id,
+    this.menuItemId,
+    this.variantId,
     required this.name,
     required this.price,
+    this.basePrice,
+    this.optionsTotal,
     required this.quantity,
     this.notes,
+    this.selectedOptions,
+    String? optionsSummary,
     Map<String, dynamic>? itemSnapshot,
     bool? requiresPrep,
     int? prepTimeMinutes,
-  }) : itemSnapshot = _buildItemSnapshot(itemSnapshot, requiresPrep, prepTimeMinutes);
+  })  : _optionsSummary = optionsSummary,
+        itemSnapshot = _buildItemSnapshot(itemSnapshot, requiresPrep, prepTimeMinutes);
 
   static Map<String, dynamic>? _buildItemSnapshot(
     Map<String, dynamic>? itemSnapshot,
@@ -207,25 +265,27 @@ class MerchantOrderItem {
     return map;
   }
 
-  /// Whether this individual item requires preparation time.
-  bool get requiresPrep {
-    if (itemSnapshot != null) {
-      if (itemSnapshot!.containsKey('requires_prep')) {
-        final rp = itemSnapshot!['requires_prep'];
-        return rp == true || rp?.toString() == '1' || rp?.toString() == 'true';
+  /// Formatted options summary, e.g. "S · Navy"
+  String get optionsSummary {
+    if (selectedOptions != null && selectedOptions!.isNotEmpty) {
+      final names = <String>[];
+      for (final opt in selectedOptions!) {
+        if (opt is Map) {
+          final n = opt['option_name'] ?? opt['name'];
+          if (n != null && n.toString().isNotEmpty) {
+            names.add(n.toString());
+          }
+        } else if (opt != null && opt.toString().isNotEmpty) {
+          names.add(opt.toString());
+        }
       }
-      if (itemSnapshot!.containsKey('prep_time_minutes') ||
-          itemSnapshot!.containsKey('prep_minutes')) {
-        final pm = int.tryParse(
-            (itemSnapshot!['prep_time_minutes'] ??
-                    itemSnapshot!['prep_minutes'])
-                ?.toString() ??
-                '');
-        if (pm != null && pm == 0) return false;
-      }
+      if (names.isNotEmpty) return names.join(' · ');
     }
-    return true;
+    return _optionsSummary ?? '';
   }
+
+  /// Whether this individual item requires preparation time.
+  bool get requiresPrep => resolveRequiresPrep(itemSnapshot);
 
   /// Prep time for this item in minutes (0 if no prep required).
   int get prepTimeMinutes {
@@ -239,19 +299,51 @@ class MerchantOrderItem {
     return 0;
   }
 
-  factory MerchantOrderItem.fromJson(Map<String, dynamic> j) =>
-      MerchantOrderItem(
-        id: j['id'] != null
-            ? (j['id'] is int ? j['id'] : int.tryParse(j['id'].toString()) ?? 0)
-            : (int.tryParse(j['menu_item_id']?.toString() ?? '0') ?? 0),
-        name: j['name']?.toString() ?? '',
-        price: double.tryParse(j['price']?.toString() ?? '0') ?? 0.0,
-        quantity: j['quantity'] is int
-            ? j['quantity']
-            : (int.tryParse(j['quantity']?.toString() ?? '1') ?? 1),
-        notes: j['notes']?.toString(),
-        itemSnapshot: j['item_snapshot'] is Map
-            ? Map<String, dynamic>.from(j['item_snapshot'])
-            : null,
-      );
+  factory MerchantOrderItem.fromJson(Map<String, dynamic> j) {
+    List<dynamic>? parsedOptions;
+    if (j['selected_options'] is List) {
+      parsedOptions = j['selected_options'] as List;
+    } else if (j['selected_options'] is String &&
+        (j['selected_options'] as String).trim().startsWith('[')) {
+      try {
+        parsedOptions = jsonDecode(j['selected_options'] as String) as List?;
+      } catch (_) {}
+    }
+
+    return MerchantOrderItem(
+      id: j['id'] != null
+          ? (j['id'] is int ? j['id'] : int.tryParse(j['id'].toString()) ?? 0)
+          : (int.tryParse(j['menu_item_id']?.toString() ?? '0') ?? 0),
+      menuItemId: j['menu_item_id'] != null ? int.tryParse(j['menu_item_id'].toString()) : null,
+      variantId: j['variant_id'] != null ? int.tryParse(j['variant_id'].toString()) : null,
+      name: j['name']?.toString() ?? '',
+      price: double.tryParse(j['price']?.toString() ?? '0') ?? 0.0,
+      basePrice: j['base_price'] != null ? double.tryParse(j['base_price'].toString()) : null,
+      optionsTotal: j['options_total'] != null ? double.tryParse(j['options_total'].toString()) : null,
+      quantity: j['quantity'] is int
+          ? j['quantity']
+          : (int.tryParse(j['quantity']?.toString() ?? '1') ?? 1),
+      notes: j['notes']?.toString(),
+      selectedOptions: parsedOptions,
+      optionsSummary: j['options_summary']?.toString(),
+      itemSnapshot: j['item_snapshot'] is Map
+          ? Map<String, dynamic>.from(j['item_snapshot'])
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    if (menuItemId != null) 'menu_item_id': menuItemId,
+    if (variantId != null) 'variant_id': variantId,
+    'name': name,
+    'price': price,
+    if (basePrice != null) 'base_price': basePrice,
+    if (optionsTotal != null) 'options_total': optionsTotal,
+    'quantity': quantity,
+    if (notes != null) 'notes': notes,
+    if (selectedOptions != null) 'selected_options': selectedOptions,
+    'options_summary': optionsSummary,
+    if (itemSnapshot != null) 'item_snapshot': itemSnapshot,
+  };
 }

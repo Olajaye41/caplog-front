@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../config.dart';
+import '../network_request.dart';
 import '../utils/safe_map.dart';
 import 'places_service_web_stub.dart'
     if (dart.library.js_interop) 'places_service_web.dart';
@@ -117,9 +119,18 @@ class PlaceSuggestion {
 }
 
 class PlacesService {
-  PlacesService(this.accessToken);
+  PlacesService(
+    String accessToken, {
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
+  })  : accessToken =
+            accessToken.isNotEmpty ? accessToken : CoreConfig.googleMapsApiKey,
+        _client = client,
+        _timeout = timeout;
 
   final String accessToken;
+  final http.Client? _client;
+  final Duration _timeout;
   static const String _defaultRegion = 'ng';
   static const String _defaultCountry = 'ng';
   static const int _defaultRadiusMeters = 50000;
@@ -215,10 +226,10 @@ class PlacesService {
       'https://maps.googleapis.com/maps/api/place/autocomplete/json',
     ).replace(queryParameters: params);
 
-    final response = await http.get(uri);
-    if (response.statusCode >= 400) {
-      throw Exception('Places autocomplete failed: ${response.body}');
-    }
+    final response = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(uri, client: _client, timeout: _timeout),
+      message: 'Unable to search locations right now. Please try again.',
+    );
 
     final decoded = safeMap(jsonDecode(response.body));
     final status = decoded['status']?.toString();
@@ -250,7 +261,11 @@ class PlacesService {
       'https://maps.googleapis.com/maps/api/place/details/json',
     ).replace(queryParameters: params);
 
-    final response = await http.get(uri);
+    final response = await getUriWithSafeRetry(
+      uri,
+      client: _client,
+      timeout: _timeout,
+    );
     if (response.statusCode >= 400) return null;
 
     final decoded = safeMap(jsonDecode(response.body));
@@ -288,10 +303,10 @@ class PlacesService {
       'https://maps.googleapis.com/maps/api/geocode/json',
     ).replace(queryParameters: params);
 
-    final response = await http.get(uri);
-    if (response.statusCode >= 400) {
-      throw Exception('Places search failed: ${response.body}');
-    }
+    final response = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(uri, client: _client, timeout: _timeout),
+      message: 'Unable to search locations right now. Please try again.',
+    );
 
     final decoded = safeMap(jsonDecode(response.body));
     final results = decoded['results'];
@@ -348,7 +363,11 @@ class PlacesService {
     ).replace(queryParameters: params);
 
     try {
-      final response = await http.get(uri);
+      final response = await getUriWithSafeRetry(
+        uri,
+        client: _client,
+        timeout: _timeout,
+      );
       if (response.statusCode >= 400) {
         return null;
       }

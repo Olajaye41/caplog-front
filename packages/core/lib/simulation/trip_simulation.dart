@@ -164,7 +164,7 @@ class TripSimulationSnapshot {
             pickupAddress: 'Pickup location',
             dropoffAddress: 'Drop-off location',
             driverName: 'Marcus Johnson',
-            passengerName: 'Passenger',
+            passengerName: 'Customer',
             vehicleLabel: 'Sedan',
           ),
       timestamp: DateTime.now(),
@@ -310,7 +310,7 @@ class TripSimulationService {
     _notify(
       TripSimulationNotification(
         type: TripSimulationNotificationType.rideRequest,
-        title: 'New ride request',
+        title: 'New delivery request',
         body:
             '${config.passengerName} needs a pickup at ${config.pickupAddress}',
         audience: TripSimulationAudience.driver,
@@ -345,8 +345,8 @@ class TripSimulationService {
       _notify(
         TripSimulationNotification(
           type: TripSimulationNotificationType.rideCancelled,
-          title: 'Ride cancelled',
-          body: 'You have cancelled this ride.',
+          title: 'Delivery cancelled',
+          body: 'You have cancelled this delivery.',
           audience: TripSimulationAudience.passenger,
         ),
       );
@@ -379,7 +379,7 @@ class TripSimulationService {
       _notify(
         TripSimulationNotification(
           type: TripSimulationNotificationType.driverArrived,
-          title: 'Driver has arrived',
+          title: 'Rider has arrived',
           body: '${config.driverName} is waiting at pickup.',
           audience: TripSimulationAudience.passenger,
         ),
@@ -409,7 +409,7 @@ class TripSimulationService {
       _notify(
         TripSimulationNotification(
           type: TripSimulationNotificationType.tripStarted,
-          title: 'Trip started',
+          title: 'Delivery started',
           body: '${config.driverName} is heading to ${config.dropoffAddress}.',
           audience: TripSimulationAudience.passenger,
         ),
@@ -583,7 +583,7 @@ class TripSimulationService {
     _notify(
       TripSimulationNotification(
         type: TripSimulationNotificationType.tripEnded,
-        title: 'Trip completed',
+        title: 'Delivery completed',
         body: 'You have arrived at ${config.dropoffAddress}.',
         audience: TripSimulationAudience.passenger,
       ),

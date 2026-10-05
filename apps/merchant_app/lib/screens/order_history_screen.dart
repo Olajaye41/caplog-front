@@ -1,6 +1,7 @@
 import 'package:core/models/merchant_order.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
@@ -26,6 +27,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -41,7 +43,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _error = error.toString();
+        _error = userFacingError(error);
         _loading = false;
       });
     }
@@ -54,32 +56,40 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         PremiumHeader(
           title: 'Order History',
           subtitle: 'Completed, cancelled, and declined orders',
-          onBack: () => Navigator.pop(context),
+          onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
         ),
         Expanded(
-          child: _loading
+          child: _loading && _orders.isEmpty
               ? const Center(child: CircularProgressIndicator())
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-                    children: [
-                      if (_error != null)
-                        SurfaceCard(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          color: AppTheme.error.withOpacity(0.08),
-                          child: Text(_error!, style: const TextStyle(color: AppTheme.error)),
-                        ),
-                      if (_orders.isEmpty)
-                        const _EmptyHistory()
-                      else
-                        ..._orders.asMap().entries.map(
-                              (entry) => SlideUpItem(
-                                index: entry.key,
-                                child: _HistoryOrderCard(order: entry.value),
-                              ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 800),
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+                        children: [
+                          if (_error != null)
+                            NetworkErrorNotice(
+                              message: _error!,
+                              stale: _orders.isNotEmpty,
+                              onRetry: _load,
+                              onSignIn: isAuthError(_error)
+                                  ? () => Navigator.pushNamed(context, '/login')
+                                  : null,
                             ),
-                    ],
+                          if (_orders.isEmpty)
+                            const _EmptyHistory()
+                          else
+                            ..._orders.asMap().entries.map(
+                                  (entry) => SlideUpItem(
+                                    index: entry.key,
+                                    child: HistoryOrderCard(order: entry.value),
+                                  ),
+                                ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
         ),
@@ -88,8 +98,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 }
 
-class _HistoryOrderCard extends StatelessWidget {
-  const _HistoryOrderCard({required this.order});
+class HistoryOrderCard extends StatelessWidget {
+  const HistoryOrderCard({super.key, required this.order});
 
   final MerchantOrder order;
 
@@ -99,7 +109,8 @@ class _HistoryOrderCard extends StatelessWidget {
     return SurfaceCard(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(18),
-      onTap: () => Navigator.pushNamed(context, '/order-detail', arguments: order),
+      onTap: () =>
+          Navigator.pushNamed(context, '/order-detail', arguments: order),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -108,7 +119,8 @@ class _HistoryOrderCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   'Order #${order.id}',
-                  style: GoogleFonts.inter(fontSize: 17, fontWeight: FontWeight.w800),
+                  style: GoogleFonts.inter(
+                      fontSize: 17, fontWeight: FontWeight.w800),
                 ),
               ),
               StatusPill(
@@ -121,19 +133,27 @@ class _HistoryOrderCard extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              _InfoChip(icon: Icons.shopping_bag_outlined, label: '${order.items.length} items'),
+              _InfoChip(
+                  icon: Icons.shopping_bag_outlined,
+                  label: '${order.items.length} items'),
               const SizedBox(width: 10),
-              _InfoChip(icon: Icons.payments_outlined, label: 'NGN ${order.total.toStringAsFixed(0)}'),
+              _InfoChip(
+                  icon: Icons.payments_outlined,
+                  label: 'NGN ${order.orderAmount.toStringAsFixed(0)}'),
             ],
           ),
           const SizedBox(height: 12),
           Row(
             children: [
-              const Icon(Icons.schedule_rounded, size: 16, color: AppTheme.muted),
+              const Icon(Icons.schedule_rounded,
+                  size: 16, color: AppTheme.muted),
               const SizedBox(width: 6),
               Text(
                 _formatDate(order.createdAt),
-                style: const TextStyle(color: AppTheme.muted, fontSize: 12, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                    color: AppTheme.muted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600),
               ),
               const Spacer(),
               const Icon(Icons.chevron_right_rounded, color: AppTheme.muted),
@@ -156,7 +176,7 @@ class _InfoChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceVariant.withOpacity(0.5),
+        color: AppTheme.surfaceVariant.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
@@ -164,7 +184,9 @@ class _InfoChip extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: AppTheme.muted),
           const SizedBox(width: 6),
-          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -188,12 +210,14 @@ class _EmptyHistory extends StatelessWidget {
                 color: AppTheme.primarySoft,
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.history_rounded, color: AppTheme.primary, size: 42),
+              child: const Icon(Icons.history_rounded,
+                  color: AppTheme.primary, size: 42),
             ),
             const SizedBox(height: 18),
             Text(
               'No order history yet',
-              style: GoogleFonts.inter(color: AppTheme.muted, fontWeight: FontWeight.w700),
+              style: GoogleFonts.inter(
+                  color: AppTheme.muted, fontWeight: FontWeight.w700),
             ),
           ],
         ),
@@ -210,8 +234,11 @@ class _StatusStyle {
 
 _StatusStyle _statusStyle(MerchantOrderStatus status) {
   return switch (status) {
-    MerchantOrderStatus.delivered => const _StatusStyle(Color(0xFFE8F5E9), AppTheme.success),
-    MerchantOrderStatus.cancelled || MerchantOrderStatus.declined => const _StatusStyle(Color(0xFFFFEBEE), AppTheme.error),
+    MerchantOrderStatus.delivered =>
+      const _StatusStyle(Color(0xFFE8F5E9), AppTheme.success),
+    MerchantOrderStatus.cancelled ||
+    MerchantOrderStatus.declined =>
+      const _StatusStyle(Color(0xFFFFEBEE), AppTheme.error),
     _ => const _StatusStyle(AppTheme.primarySoft, AppTheme.primary),
   };
 }

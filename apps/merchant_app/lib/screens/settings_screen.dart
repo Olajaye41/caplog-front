@@ -1,12 +1,81 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/user_message.dart';
+import 'package:core/app_update/ota_update_info_widget.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../api_config.dart';
 
-class MerchantSettingsScreen extends StatelessWidget {
+class MerchantSettingsScreen extends StatefulWidget {
   const MerchantSettingsScreen({super.key});
+
+  @override
+  State<MerchantSettingsScreen> createState() => _MerchantSettingsScreenState();
+}
+
+class _MerchantSettingsScreenState extends State<MerchantSettingsScreen> {
+  static const _pushPrefKey = 'merchant_push_notifications_enabled';
+  bool _pushNotificationsEnabled = true;
+  // null = not yet loaded from server
+  bool? _manualAcceptanceMode;
+  bool _savingAcceptanceMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPushPreference();
+    _loadAcceptanceMode();
+  }
+
+  Future<void> _loadPushPreference() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _pushNotificationsEnabled = prefs.getBool(_pushPrefKey) ?? true;
+    });
+  }
+
+  Future<void> _togglePushPreference(bool enabled) async {
+    setState(() => _pushNotificationsEnabled = enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pushPrefKey, enabled);
+  }
+
+  Future<void> _loadAcceptanceMode() async {
+    try {
+      final token = context.read<AuthStore>().token;
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      final res = await api.get('/merchant/profile');
+      if (!mounted) return;
+      final mode = res['merchant']?['order_acceptance_mode']?.toString() ?? 'auto';
+      setState(() => _manualAcceptanceMode = mode == 'manual');
+    } catch (_) {}
+  }
+
+  Future<void> _setAcceptanceMode(bool manual) async {
+    setState(() { _savingAcceptanceMode = true; _manualAcceptanceMode = manual; });
+    try {
+      final token = context.read<AuthStore>().token;
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      await api.post('/merchant/settings/acceptance', {
+        'order_acceptance_mode': manual ? 'manual' : 'auto',
+      });
+    } catch (e) {
+      // Revert on failure
+      if (mounted) {
+        setState(() => _manualAcceptanceMode = !manual);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(userMessage(e, fallback: 'Unable to update setting.')),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _savingAcceptanceMode = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -22,15 +91,18 @@ class MerchantSettingsScreen extends StatelessWidget {
           PremiumHeader(
             title: 'Settings',
             subtitle: 'Account and application preferences',
-            onBack: () => Navigator.pop(context),
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
           ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SlideUpItem(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SlideUpItem(
                     index: 0,
                     child: SurfaceCard(
                       padding: const EdgeInsets.all(20),
@@ -39,7 +111,7 @@ class MerchantSettingsScreen extends StatelessWidget {
                           Container(
                             width: 60,
                             height: 60,
-                            decoration: BoxDecoration(
+                            decoration: const BoxDecoration(
                               color: AppTheme.primarySoft,
                               shape: BoxShape.circle,
                             ),
@@ -68,7 +140,8 @@ class MerchantSettingsScreen extends StatelessWidget {
                             ),
                           ),
                           IconButton.filledTonal(
-                            onPressed: () {},
+                            onPressed: () => Navigator.pushNamed(
+                                context, '/settings/business'),
                             icon: const Icon(Icons.edit_rounded, size: 18),
                             style: IconButton.styleFrom(
                               backgroundColor: AppTheme.surfaceVariant,
@@ -81,7 +154,7 @@ class MerchantSettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 32),
-                  _SectionHeader(title: 'Account'),
+                  const _SectionHeader(title: 'Account'),
                   SlideUpItem(
                     index: 1,
                     child: SurfaceCard(
@@ -109,17 +182,52 @@ class MerchantSettingsScreen extends StatelessWidget {
                                 Navigator.pushNamed(context, '/order-history'),
                           ),
                           const Divider(height: 1, indent: 56),
-                          _SettingsTile(
-                            icon: Icons.notifications_active_rounded,
-                            title: 'Push Notifications',
-                            onTap: () {},
+                          SwitchListTile.adaptive(
+                            value: _pushNotificationsEnabled,
+                            onChanged: _togglePushPreference,
+                            activeTrackColor: AppTheme.primary,
+                            secondary: const Icon(
+                                Icons.notifications_active_rounded,
+                                color: AppTheme.primary, size: 22),
+                            title: Text('Push Notifications',
+                                style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600, fontSize: 15)),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 0),
+                          ),
+                          const Divider(height: 1, indent: 56),
+                          SwitchListTile.adaptive(
+                            value: _manualAcceptanceMode ?? false,
+                            onChanged: _manualAcceptanceMode == null || _savingAcceptanceMode
+                                ? null
+                                : _setAcceptanceMode,
+                            activeTrackColor: AppTheme.primary,
+                            secondary: Icon(
+                              Icons.task_alt_rounded,
+                              color: (_manualAcceptanceMode ?? false)
+                                  ? AppTheme.primary
+                                  : AppTheme.muted,
+                              size: 22,
+                            ),
+                            title: Text('Require Order Acceptance',
+                                style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600, fontSize: 15)),
+                            subtitle: Text(
+                              (_manualAcceptanceMode ?? false)
+                                  ? 'You must accept each order before the customer is asked to pay'
+                                  : 'Customers pay immediately; you confirm prep time afterward',
+                              style: GoogleFonts.inter(
+                                  fontSize: 12, color: AppTheme.muted),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 4),
                           ),
                         ],
                       ),
                     ),
                   ),
                   const SizedBox(height: 24),
-                  _SectionHeader(title: 'Support'),
+                  const _SectionHeader(title: 'Support'),
                   SlideUpItem(
                     index: 2,
                     child: SurfaceCard(
@@ -134,7 +242,7 @@ class MerchantSettingsScreen extends StatelessWidget {
                           const Divider(height: 1, indent: 56),
                           _SettingsTile(
                             icon: Icons.description_rounded,
-                            title: 'Terms of Service',
+                            title: 'Terms & Privacy',
                             onTap: () => Navigator.pushNamed(context, '/terms'),
                           ),
                         ],
@@ -153,7 +261,7 @@ class MerchantSettingsScreen extends StatelessWidget {
                         }
                       },
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.error.withOpacity(0.1),
+                        backgroundColor: AppTheme.error.withValues(alpha: 0.1),
                         foregroundColor: AppTheme.error,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(vertical: 16),
@@ -163,13 +271,24 @@ class MerchantSettingsScreen extends StatelessWidget {
                           style: TextStyle(fontWeight: FontWeight.w800)),
                     ),
                   ),
+                  const SizedBox(height: 24),
+                  const Center(
+                    child: OtaUpdateInfoWidget(
+                      appName: 'Caplog Merchant',
+                      fallbackVersion: 'v1.0.3',
+                      appKey: 'merchant',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                 ],
               ),
             ),
           ),
-        ],
+        ),
       ),
-    );
+    ],
+  ),
+);
   }
 }
 

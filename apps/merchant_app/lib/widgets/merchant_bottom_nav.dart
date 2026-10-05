@@ -28,6 +28,8 @@ class MerchantBottomNav extends StatelessWidget {
       type: BottomNavigationBarType.fixed,
       selectedItemColor: AppTheme.primary,
       unselectedItemColor: AppTheme.muted,
+      selectedFontSize: 11,
+      unselectedFontSize: 11,
       items: [
         BottomNavigationBarItem(
           icon: _IconWithBadge(icon: Icons.dashboard_rounded, badge: badgeStore.pendingOrders),

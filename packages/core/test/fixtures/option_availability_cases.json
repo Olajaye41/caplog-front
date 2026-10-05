@@ -1,0 +1,58 @@
+[
+  {
+    "description": "Nothing selected: all sizes and colors are selectable",
+    "selection": [],
+    "expected_selectable": {
+      "10": true,
+      "11": true,
+      "12": true,
+      "20": true,
+      "21": true,
+      "30": true,
+      "31": true
+    },
+    "expected_variant_id": null
+  },
+  {
+    "description": "Size S selected: Black is crossed out because S/Black is sold out",
+    "selection": [10],
+    "expected_selectable": {
+      "10": true,
+      "11": true,
+      "12": true,
+      "20": true,
+      "21": false,
+      "30": true,
+      "31": true
+    },
+    "expected_variant_id": null
+  },
+  {
+    "description": "Colour Navy selected: L is crossed out because L/Navy is sold out",
+    "selection": [20],
+    "expected_selectable": {
+      "10": true,
+      "11": true,
+      "12": false,
+      "20": true,
+      "21": true,
+      "30": true,
+      "31": true
+    },
+    "expected_variant_id": null
+  },
+  {
+    "description": "Size S and Colour Navy selected: resolves to variant 101",
+    "selection": [10, 20],
+    "expected_selectable": {
+      "10": true,
+      "11": true,
+      "12": false,
+      "20": true,
+      "21": false,
+      "30": true,
+      "31": true
+    },
+    "expected_variant_id": 101
+  }
+]

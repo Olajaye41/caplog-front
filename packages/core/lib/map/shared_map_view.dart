@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../config.dart';
@@ -27,7 +28,7 @@ class SharedMapView extends StatefulWidget {
 class _SharedMapViewState extends State<SharedMapView> {
   @override
   Widget build(BuildContext context) {
-    if (CoreConfig.googleMapsApiKey.isEmpty) {
+    if (kIsWeb && CoreConfig.googleMapsApiKey.isEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(16),
         child: Container(
@@ -42,7 +43,9 @@ class _SharedMapViewState extends State<SharedMapView> {
               Icon(Icons.map_outlined, size: 40, color: Color(0xFF94A3B8)),
               SizedBox(height: 12),
               Text(
-                'Google Maps API key is missing.',
+                kDebugMode
+                    ? 'Google Maps API key is missing.'
+                    : 'Map unavailable',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
@@ -51,7 +54,9 @@ class _SharedMapViewState extends State<SharedMapView> {
               ),
               SizedBox(height: 6),
               Text(
-                'Set GOOGLE_MAPS_API_KEY in local.properties, environment variables, or your web env.js.',
+                kDebugMode
+                    ? 'Set GOOGLE_MAPS_API_KEY in local.properties, environment variables, or your web env.js.'
+                    : 'We can\'t show the map right now. Addresses and delivery details are still shown below.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,

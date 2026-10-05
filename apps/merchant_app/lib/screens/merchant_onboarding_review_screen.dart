@@ -90,9 +90,12 @@ class _MerchantOnboardingReviewScreenState
             subtitle: 'We are verifying your business account',
           ),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(40),
-              child: Column(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 600),
+                child: Padding(
+                  padding: const EdgeInsets.all(40),
+                  child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   BounceIn(
@@ -178,6 +181,8 @@ class _MerchantOnboardingReviewScreenState
               ),
             ),
           ),
+        ),
+      ),
         ],
       ),
     );

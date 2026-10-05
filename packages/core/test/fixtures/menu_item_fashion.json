@@ -1,0 +1,222 @@
+{
+  "fashion_item": {
+    "id": 12,
+    "merchant_id": 4,
+    "name": "Classic Tee",
+    "price": 8000.0,
+    "category": "Tops",
+    "is_available": true,
+    "image_url": "https://example.test/classic-tee.jpg",
+    "metadata": {
+      "attributes": {
+        "brand": "Kora",
+        "material": "Cotton"
+      }
+    },
+    "has_options": true,
+    "has_required_options": true,
+    "from_price": 7500.0,
+    "track_stock": true,
+    "low_stock": false,
+    "stock_left": null,
+    "needs_attention": false,
+    "option_groups": [
+      {
+        "id": 1,
+        "template_key": "size",
+        "name": "Size",
+        "display_type": "chips",
+        "min_select": 1,
+        "max_select": 1,
+        "is_variant_axis": true,
+        "sort_order": 0,
+        "options": [
+          {
+            "id": 10,
+            "name": "S",
+            "price_delta": 0.0,
+            "is_available": true,
+            "is_default": false,
+            "swatch_hex": null,
+            "image_url": null,
+            "sort_order": 0
+          },
+          {
+            "id": 11,
+            "name": "M",
+            "price_delta": 0.0,
+            "is_available": true,
+            "is_default": false,
+            "swatch_hex": null,
+            "image_url": null,
+            "sort_order": 1
+          },
+          {
+            "id": 12,
+            "name": "L",
+            "price_delta": 0.0,
+            "is_available": true,
+            "is_default": false,
+            "swatch_hex": null,
+            "image_url": null,
+            "sort_order": 2
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "template_key": "colour",
+        "name": "Colour",
+        "display_type": "swatch",
+        "min_select": 1,
+        "max_select": 1,
+        "is_variant_axis": true,
+        "sort_order": 1,
+        "options": [
+          {
+            "id": 20,
+            "name": "Navy",
+            "price_delta": 0.0,
+            "swatch_hex": "#1F2A44",
+            "image_url": "https://example.test/navy.jpg",
+            "is_available": true,
+            "is_default": false,
+            "sort_order": 0
+          },
+          {
+            "id": 21,
+            "name": "Black",
+            "price_delta": 0.0,
+            "swatch_hex": "#111111",
+            "image_url": "https://example.test/black.jpg",
+            "is_available": true,
+            "is_default": false,
+            "sort_order": 1
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "template_key": null,
+        "name": "Extras",
+        "display_type": "list",
+        "min_select": 0,
+        "max_select": 2,
+        "is_variant_axis": false,
+        "sort_order": 2,
+        "options": [
+          {
+            "id": 30,
+            "name": "Gift wrap",
+            "price_delta": 500.0,
+            "swatch_hex": null,
+            "image_url": null,
+            "is_available": true,
+            "is_default": false,
+            "sort_order": 0
+          },
+          {
+            "id": 31,
+            "name": "Express prep",
+            "price_delta": 1000.0,
+            "swatch_hex": null,
+            "image_url": null,
+            "is_available": true,
+            "is_default": false,
+            "sort_order": 1
+          }
+        ]
+      }
+    ],
+    "variants": [
+      {
+        "id": 101,
+        "option_ids": [10, 20],
+        "sku": "TEE-S-NAVY",
+        "price_override": 7500.0,
+        "price": 7500.0,
+        "stock_quantity": 2,
+        "is_available": true,
+        "low_stock": true,
+        "stock_left": 2
+      },
+      {
+        "id": 102,
+        "option_ids": [10, 21],
+        "sku": "TEE-S-BLACK",
+        "price_override": 8000.0,
+        "price": 8000.0,
+        "stock_quantity": 0,
+        "is_available": false,
+        "low_stock": false,
+        "stock_left": null
+      },
+      {
+        "id": 103,
+        "option_ids": [11, 20],
+        "sku": "TEE-M-NAVY",
+        "price_override": null,
+        "price": 8000.0,
+        "stock_quantity": 10,
+        "is_available": true,
+        "low_stock": false,
+        "stock_left": null
+      },
+      {
+        "id": 104,
+        "option_ids": [11, 21],
+        "sku": "TEE-M-BLACK",
+        "price_override": null,
+        "price": 8000.0,
+        "stock_quantity": 8,
+        "is_available": true,
+        "low_stock": false,
+        "stock_left": null
+      },
+      {
+        "id": 105,
+        "option_ids": [12, 20],
+        "sku": "TEE-L-NAVY",
+        "price_override": 8500.0,
+        "price": 8500.0,
+        "stock_quantity": 0,
+        "is_available": false,
+        "low_stock": false,
+        "stock_left": null
+      },
+      {
+        "id": 106,
+        "option_ids": [12, 21],
+        "sku": "TEE-L-BLACK",
+        "price_override": 8500.0,
+        "price": 8500.0,
+        "stock_quantity": 1,
+        "is_available": true,
+        "low_stock": true,
+        "stock_left": 1
+      }
+    ]
+  },
+  "food_item": {
+    "id": 200,
+    "merchant_id": 4,
+    "name": "Jollof Rice",
+    "price": 2500.0,
+    "category": "Main",
+    "is_available": true,
+    "image_url": "https://example.test/jollof.jpg",
+    "metadata": {
+      "requires_prep": true,
+      "prep_time_minutes": 20
+    },
+    "has_options": false,
+    "has_required_options": false,
+    "from_price": 2500.0,
+    "track_stock": false,
+    "low_stock": false,
+    "stock_left": null,
+    "needs_attention": false,
+    "option_groups": [],
+    "variants": []
+  }
+}

@@ -16,6 +16,7 @@ class Poller<T> {
   final void Function(Object error, StackTrace stack)? onError;
 
   Timer? _timer;
+  bool _requestInFlight = false;
 
   bool get isRunning => _timer != null;
 
@@ -28,11 +29,15 @@ class Poller<T> {
   }
 
   Future<void> _tick() async {
+    if (_requestInFlight) return;
+    _requestInFlight = true;
     try {
       final data = await fn();
       onData?.call(data);
     } catch (error, stack) {
       onError?.call(error, stack);
+    } finally {
+      _requestInFlight = false;
     }
   }
 

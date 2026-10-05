@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'config.dart';
+import 'network_request.dart';
 
 class MapsService {
   static String get _token => CoreConfig.googleMapsApiKey;
@@ -8,6 +9,8 @@ class MapsService {
   static Future<List<Map<String, dynamic>>> geocode(
     String query, {
     String region = 'ng',
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final url = Uri.parse('https://maps.googleapis.com/maps/api/geocode/json')
         .replace(queryParameters: {
@@ -16,7 +19,10 @@ class MapsService {
       'language': 'en',
       'region': region,
     });
-    final res = await http.get(url);
+    final res = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(url, client: client, timeout: timeout),
+      message: 'Unable to load map data right now. Please try again.',
+    );
     final j = jsonDecode(res.body);
     final results = (j['results'] as List?) ?? [];
     return results
@@ -33,14 +39,22 @@ class MapsService {
         .toList();
   }
 
-  static Future<String?> reverse(double lat, double lng) async {
+  static Future<String?> reverse(
+    double lat,
+    double lng, {
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final url = Uri.parse('https://maps.googleapis.com/maps/api/geocode/json')
         .replace(queryParameters: {
       'latlng': '$lat,$lng',
       'key': _token,
       'language': 'en',
     });
-    final res = await http.get(url);
+    final res = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(url, client: client, timeout: timeout),
+      message: 'Unable to load map data right now. Please try again.',
+    );
     final j = jsonDecode(res.body);
     final results = (j['results'] as List?) ?? [];
     if (results.isEmpty) return null;
@@ -54,6 +68,8 @@ class MapsService {
     required double toLat,
     required double toLng,
     bool alternatives = false,
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final url = Uri.parse('https://maps.googleapis.com/maps/api/directions/json')
         .replace(queryParameters: {
@@ -63,7 +79,10 @@ class MapsService {
       'alternatives': alternatives.toString(),
       'key': _token,
     });
-    final res = await http.get(url);
+    final res = ensureSuccessfulResponse(
+      await getUriWithSafeRetry(url, client: client, timeout: timeout),
+      message: 'Unable to load map data right now. Please try again.',
+    );
     final j = jsonDecode(res.body);
     final routes = (j['routes'] as List?) ?? [];
     if (routes.isEmpty) {

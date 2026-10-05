@@ -14,6 +14,9 @@ pluginManagement {
         google()
         mavenCentral()
         gradlePluginPortal()
+        maven(url = uri("https://download.shorebird.dev/maven"))
+        maven(url = uri("https://download.shorebird.dev/download.flutter.io"))
+        maven(url = uri("https://download.shorebird.dev/flutter_infra_release"))
     }
 }
 
