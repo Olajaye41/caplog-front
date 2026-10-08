@@ -2,6 +2,7 @@ import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/services/polling.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/route_args_reader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,16 +12,21 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/media_url.dart';
 
 class TripCompletedRatingScreen extends StatefulWidget {
-  const TripCompletedRatingScreen({super.key});
+  final ApiClient? apiClient;
+  const TripCompletedRatingScreen({super.key, this.apiClient});
 
   @override
   State<TripCompletedRatingScreen> createState() =>
       _TripCompletedRatingScreenState();
 }
 
-class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
+class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen>
+    with WidgetsBindingObserver {
+  ApiClient _apiClient(String? token) =>
+      widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
   static const _transferAccountName = 'CAPLOG DELIVERIES LIMITED';
   static const _transferAccountNumber = '4005327831';
   static const _transferBankName = 'Monie Point MFB';
@@ -41,11 +47,11 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
   bool _awaitingExternalConfirmation = false;
   String? _pendingPaymentReference;
   bool _transferUserConfirmed = false;
-  int _rating = 5;
+  int _rating = 0;
   final Set<String> _tags = <String>{};
   final TextEditingController _feedbackController = TextEditingController();
   final TextEditingController _promoController = TextEditingController();
-  bool _promoApplying = false;
+  final bool _promoApplying = false;
   String? _promoMessage;
 
   bool get _isTransferSelected =>
@@ -61,12 +67,35 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_awaitingExternalConfirmation &&
+          _pendingPaymentReference != null &&
+          !_processingPayment &&
+          !_paymentCompleted) {
+        _confirmExternalPayment();
+      }
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_data != null) return;
     final args = ModalRoute.of(context)?.settings.arguments;
     final parsed = TripCompletionData.fromRouteArgs(args);
     _data = parsed;
+    final paymentStatus = (parsed.paymentStatus ?? '').toLowerCase();
+    if (paymentStatus == 'succeeded' || paymentStatus == 'paid') {
+      _paymentCompleted = true;
+      _paymentSuccessLabel = 'Payment completed';
+    }
     _paymentMethods = parsed.paymentMethods;
     final defaultMethod = _paymentMethods.isEmpty
         ? null
@@ -114,6 +143,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cashPoller?.stop();
     _feedbackController.dispose();
     _promoController.dispose();
@@ -129,8 +159,22 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
     final methods =
         _paymentMethods.isNotEmpty ? _paymentMethods : data.paymentMethods;
 
-    return ResponsiveScaffold(
-      body: SafeArea(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _exitHome();
+      },
+      child: ResponsiveScaffold(
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.close, color: AppTheme.text),
+            tooltip: 'Close & Return Home',
+            onPressed: _exitHome,
+          ),
+        ),
+        body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
           child: Column(
@@ -210,7 +254,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
                   _paymentStatusMessage != null)
                 _PaymentPendingNotice(
                   message: _paymentStatusMessage!,
-                  actionLabel: 'Confirm payment',
+                  actionLabel: _paymentFailed ? 'Check again' : 'Confirm payment',
                   onAction: _confirmExternalPayment,
                 )
               else if (_paymentStatusMessage != null)
@@ -245,6 +289,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
               _RatingCard(
                 driverName: data.driverName,
                 driverAvatar: data.driverAvatar,
+                driverVerified: data.driverVerified,
                 compliments: data.compliments,
                 rating: _rating,
                 selectedTags: _tags,
@@ -258,7 +303,13 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
                   }
                 }),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 20),
+              _MarketplaceCrossSellCard(
+                onBrowse: () {
+                  Navigator.of(context).pushNamedAndRemoveUntil('/merchants', (route) => false);
+                },
+              ),
+              const SizedBox(height: 24),
               ElevatedButton(
                 onPressed: (_processingPayment || !_paymentCompleted)
                     ? null
@@ -274,20 +325,39 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
                       )
                     : const Text('Submit & Return Home'),
               ),
+              if (!_paymentCompleted) ...[
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: _exitHome,
+                  child: const Text(
+                    'Return to Home',
+                    style: TextStyle(
+                      color: AppTheme.muted,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ),
-    );
+    ),
+  );
+}
+
+void _exitHome() {
+    _stopCashConfirmationPoller();
+    if (mounted) {
+      Navigator.of(context).pushNamedAndRemoveUntil('/home', (route) => false);
+    }
   }
 
   Future<void> _submit(TripCompletionData data) async {
     if (data.rideId == null) return;
 
-    final api = ApiClient(
-      baseUrl: apiBase,
-      authToken: context.read<AuthStore>().token,
-    );
+    final api = _apiClient(context.read<AuthStore>().token);
 
     setState(() => _processingPayment = true);
     try {
@@ -309,7 +379,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
   }
 
   void _startPaymentIfNeeded() {
-    if (_initialPaymentTriggered || _data?.rideId == null) return;
+    if (_paymentCompleted || _initialPaymentTriggered || _data?.rideId == null) return;
     _initialPaymentTriggered = true;
     if (_isTransferSelected && !_transferUserConfirmed) return;
     _startPaymentFlow();
@@ -338,7 +408,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
       _paymentSuccessType = _selectedPaymentType;
     });
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
 
     try {
       final methodId = _normalizedPaymentMethodId(_selectedPaymentId);
@@ -376,10 +446,20 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
         final reference = response['payment_reference']?.toString() ??
             response['reference']?.toString();
         if (url != null) {
-          await launchUrl(
-            Uri.parse(url),
-            mode: LaunchMode.externalApplication,
-          );
+          try {
+            final uri = Uri.parse(url);
+            bool launched = false;
+            try {
+              launched = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+            } catch (_) {
+              launched = false;
+            }
+            if (!launched) {
+              await launchUrl(uri, mode: LaunchMode.externalApplication);
+            }
+          } catch (e) {
+            debugPrint('Failed to launch URL: $e');
+          }
         }
         setState(() {
           _awaitingExternalConfirmation = true;
@@ -410,7 +490,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _paymentStatusMessage = err.toString();
+        _paymentStatusMessage = userMessage(err);
         _paymentFailed = true;
       });
       _stopCashConfirmationPoller();
@@ -430,10 +510,10 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
 
     setState(() {
       _processingPayment = true;
-      _paymentStatusMessage = null;
+      _paymentStatusMessage = 'Confirming payment…';
     });
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final confirm = await api.post(
         '/rides/${data!.rideId}/payment/confirm',
@@ -452,9 +532,11 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
       if (!ok) {
         setState(() {
           _paymentStatusMessage =
-              (confirm['message'] ?? 'Payment failed').toString();
+              (confirm is Map && confirm['message'] != null)
+                  ? confirm['message'].toString()
+                  : 'Payment not confirmed yet';
           _paymentFailed = true;
-          _awaitingExternalConfirmation = false;
+          _awaitingExternalConfirmation = true;
         });
         _stopCashConfirmationPoller();
         return;
@@ -471,9 +553,9 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _paymentStatusMessage = err.toString();
+        _paymentStatusMessage = 'Payment not confirmed yet';
         _paymentFailed = true;
-        _awaitingExternalConfirmation = false;
+        _awaitingExternalConfirmation = true;
       });
       _stopCashConfirmationPoller();
     } finally {
@@ -489,7 +571,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
     final rideId = _data?.rideId;
     if (token == null || rideId == null) return;
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     _cashPoller = Poller<Map<String, dynamic>>(
       interval: const Duration(seconds: 5),
       fn: () async {
@@ -548,7 +630,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
     Set<String> tags,
     String feedback,
   ) async {
-    if (rideId == null) return;
+    if (rideId == null || rating <= 0) return;
     final ratingToSend = rating.clamp(1, 5);
     try {
       await api.post('/rides/rate', {
@@ -623,7 +705,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
       _loadingPayments = true;
       _paymentsError = null;
     });
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final response = await api.get('/passenger/payments');
       if (!mounted) return;
@@ -631,7 +713,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
       _applyLoadedPaymentMethods(methods);
     } catch (err) {
       if (!mounted) return;
-      setState(() => _paymentsError = err.toString());
+      setState(() => _paymentsError = userMessage(err));
     } finally {
       if (mounted) {
         setState(() => _loadingPayments = false);
@@ -661,7 +743,7 @@ class _TripCompletedRatingScreenState extends State<TripCompletedRatingScreen> {
         nextType = PaymentMethodType.card;
       }
     } else {
-      final keepCash = nextId != null && nextId!.toLowerCase().contains('cash');
+      final keepCash = nextId != null && nextId.toLowerCase().contains('cash');
       nextId = keepCash ? nextId : 'cash';
     }
 
@@ -992,77 +1074,7 @@ class _EmptyProof extends StatelessWidget {
   }
 }
 
-String? _resolveMediaUrl(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || uri.host.isEmpty) return trimmed;
-    final api = Uri.parse(apiBase);
-    if (_shouldRewriteHost(uri.host, api.host) || uri.scheme != api.scheme) {
-      return _replaceHost(uri, _apiHost());
-    }
-    if (uri.path.startsWith('/storage/')) {
-      return '${_apiHost()}/media/${uri.path.substring('/storage/'.length)}';
-    }
-    return trimmed;
-  }
-  final base = _apiHost();
-  final normalized = _normalizeMediaPath(trimmed);
-  if (normalized.startsWith('/')) return '$base$normalized';
-  if (normalized.startsWith('storage/')) return '$base/$normalized';
-  return '$base/$normalized';
-}
-
-bool _isLoopbackHost(String host) {
-  final normalized = host.toLowerCase();
-  return normalized == 'localhost' ||
-      normalized == '127.0.0.1' ||
-      normalized == '0.0.0.0';
-}
-
-bool _shouldRewriteHost(String host, String apiHost) {
-  final normalized = host.toLowerCase();
-  final apiNormalized = apiHost.toLowerCase();
-  return _isLoopbackHost(host) ||
-      normalized == apiNormalized ||
-      normalized.endsWith('caplogdeliveries.com');
-}
-
-String _normalizeMediaPath(String path) {
-  var value = path;
-  if (value.startsWith('public/')) {
-    value = value.substring('public/'.length);
-  }
-  if (value.startsWith('storage/app/public/')) {
-    value = value.substring('storage/app/public/'.length);
-  }
-  if (value.startsWith('app/public/')) {
-    value = value.substring('app/public/'.length);
-  }
-  if (value.startsWith('storage/public/')) {
-    value = value.substring('storage/public/'.length);
-  }
-  if (value.startsWith('/storage/')) {
-    value = '/media/${value.substring('/storage/'.length)}';
-  } else if (value.startsWith('storage/')) {
-    value = 'media/${value.substring('storage/'.length)}';
-  }
-  return value;
-}
-
-String _apiHost() {
-  final uri = Uri.parse(apiBase);
-  final port = uri.hasPort ? ':${uri.port}' : '';
-  return '${uri.scheme}://${uri.host}$port';
-}
-
-String _replaceHost(Uri uri, String base) {
-  final suffix = uri.hasPort ? ':${uri.port}' : '';
-  final original = '${uri.scheme}://${uri.host}$suffix';
-  return uri.toString().replaceFirst(original, base);
-}
+String? _resolveMediaUrl(String? raw) => resolveMediaUrl(raw, baseUrl: apiBase);
 
 class _PaymentStatusTag extends StatelessWidget {
   const _PaymentStatusTag({
@@ -1083,7 +1095,9 @@ class _PaymentStatusTag extends StatelessWidget {
         ? (normalized.contains('transfer')
             ? 'Transfer recorded'
             : 'POS payment recorded')
-        : 'Payment made via $label';
+        : (normalized.contains('completed')
+            ? 'Payment completed'
+            : 'Payment made via $label');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: _surfaceDecoration,
@@ -1357,7 +1371,7 @@ class _PaymentMethodCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Unable to load saved methods: $errorMessage',
+                    errorMessage!,
                     style: const TextStyle(color: Colors.redAccent),
                   ),
                   const SizedBox(height: 8),
@@ -1521,6 +1535,7 @@ class _RatingCard extends StatelessWidget {
   const _RatingCard({
     required this.driverName,
     required this.driverAvatar,
+    required this.driverVerified,
     required this.compliments,
     required this.rating,
     required this.selectedTags,
@@ -1531,6 +1546,7 @@ class _RatingCard extends StatelessWidget {
 
   final String driverName;
   final String? driverAvatar;
+  final bool driverVerified;
   final List<String> compliments;
   final int rating;
   final Set<String> selectedTags;
@@ -1576,20 +1592,21 @@ class _RatingCard extends StatelessWidget {
                           )
                         : null,
                   ),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: const BoxDecoration(
-                        color: AppTheme.success,
-                        shape: BoxShape.circle,
-                        border: Border.fromBorderSide(
-                            BorderSide(color: Colors.white, width: 2)),
+                  if (driverVerified)
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(
+                          color: AppTheme.success,
+                          shape: BoxShape.circle,
+                          border: Border.fromBorderSide(
+                              BorderSide(color: Colors.white, width: 2)),
+                        ),
+                        child: const Icon(Icons.check, size: 10, color: Colors.white),
                       ),
-                      child: const Icon(Icons.check, size: 10, color: Colors.white),
                     ),
-                  ),
                 ],
               ),
               const SizedBox(width: 14),
@@ -1734,10 +1751,12 @@ class TripCompletionData {
     required this.driverName,
     required this.driverAvatar,
     required this.compliments,
+    this.driverVerified = false,
     this.selectedPaymentMethodId,
     this.selectedPaymentType,
     this.driverPhone,
     this.deliveryPhotoUrl,
+    this.paymentStatus,
   });
 
   factory TripCompletionData.fromRouteArgs(dynamic raw) {
@@ -1754,14 +1773,15 @@ class TripCompletionData {
     final summary = TripSummaryData.fromReader(reader, currency, total ?? 0.0);
     final paymentMethods = PaymentMethodOption.listFromArgs(reader);
 
-    final driverName = reader.string([
-          'driverName',
-          'driver_name',
-          'driver.full_name',
-          'driver.name',
-          'ride.driver.name',
-        ]) ??
-        'Marcus Johnson';
+    final driverNameRaw = reader.string([
+      'driverName',
+      'driver_name',
+      'driver.full_name',
+      'driver.name',
+      'ride.driver.name',
+    ]);
+    final driverName = driverNameRaw ?? 'Your rider';
+    final driverVerified = driverNameRaw != null;
 
     final driverAvatar = reader.string([
       'driver.photo',
@@ -1852,6 +1872,12 @@ class TripCompletionData {
 
     final compliments = _extractCompliments(reader);
 
+    final paymentStatus = reader.string([
+      'payment_status',
+      'ride.payment_status',
+      'payment.status',
+    ]);
+
     return TripCompletionData(
       title: reader.string(['completion_title', 'status_text']) ??
           'Delivered with Integrity.',
@@ -1861,11 +1887,13 @@ class TripCompletionData {
       paymentMethods: paymentMethods,
       driverName: driverName,
       driverAvatar: driverAvatar,
+      driverVerified: driverVerified,
       compliments: compliments,
       selectedPaymentMethodId: resolvedMethodId,
       selectedPaymentType: selectedType,
       driverPhone: driverPhone,
       deliveryPhotoUrl: deliveryPhotoUrl,
+      paymentStatus: paymentStatus,
       rideId: rideId,
     );
   }
@@ -1877,11 +1905,13 @@ class TripCompletionData {
   final List<PaymentMethodOption> paymentMethods;
   final String driverName;
   final String? driverAvatar;
+  final bool driverVerified;
   final List<String> compliments;
   final String? selectedPaymentMethodId;
   final PaymentMethodType? selectedPaymentType;
   final String? driverPhone;
   final String? deliveryPhotoUrl;
+  final String? paymentStatus;
 }
 
 class TripSummaryData {
@@ -1889,7 +1919,7 @@ class TripSummaryData {
     required this.rows,
     required this.totalLabel,
     required this.totalValue,
-  }) : title = 'Trip Summary';
+  }) : title = 'Delivery Summary';
 
   factory TripSummaryData.fromReader(
       RouteArgsReader reader, String currency, double total) {
@@ -2218,3 +2248,76 @@ class _PromoInput extends StatelessWidget {
     );
   }
 }
+
+class _MarketplaceCrossSellCard extends StatelessWidget {
+  final VoidCallback onBrowse;
+
+  const _MarketplaceCrossSellCard({required this.onBrowse});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.primarySoft,
+        borderRadius: BorderRadius.circular(AppTheme.rLg),
+        border: Border.all(color: AppTheme.primary.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppTheme.primary,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.restaurant_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                Text(
+                  'Feeling hungry?',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: AppTheme.primaryDark,
+                  ),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  'Order food delivered to your destination',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ElevatedButton(
+            onPressed: onBrowse,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              minimumSize: const Size(60, 32),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+            child: const Text('Browse', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+

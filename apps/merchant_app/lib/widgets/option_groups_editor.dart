@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -6,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:core/theme.dart';
 import 'package:core/models/menu_item_option.dart';
 import 'package:core/models/item_schema.dart';
+import '../utils/field_text.dart';
 
 class OptionGroupsEditor extends StatefulWidget {
   final List<MenuItemOptionGroup> initialGroups;
@@ -21,6 +23,13 @@ class OptionGroupsEditor extends StatefulWidget {
   /// Overridable so tests don't need the platform image picker.
   final Future<File?> Function()? imagePicker;
 
+  /// The item's current variant combinations, so removing an option can warn about stock on them.
+  final List<MenuItemVariant> variants;
+
+  /// Adds the category's template groups when [initialGroups] is empty. Only new items want this;
+  /// editing an existing item must not add groups the merchant never chose.
+  final bool prefillTemplates;
+
   const OptionGroupsEditor({
     super.key,
     required this.initialGroups,
@@ -29,6 +38,8 @@ class OptionGroupsEditor extends StatefulWidget {
     this.initialPendingImages = const {},
     this.onPendingImagesChanged,
     this.imagePicker,
+    this.prefillTemplates = true,
+    this.variants = const [],
   });
 
   @override
@@ -50,6 +61,16 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
   // menu_item_form_screen.dart's _syncOptionGroups) can unambiguously replace each one.
   int _nextTempId = -1;
   int _newTempId() => _nextTempId--;
+
+  int get _maxGroups => widget.schema?.limits['max_groups'] ?? 10;
+  int get _maxValuesPerGroup => widget.schema?.limits['max_values_per_group'] ?? 30;
+  int get _maxAxes => widget.schema?.limits['max_axes'] ?? 3;
+
+  /// Text controllers for option fields, keyed by option id, so a field's text can be selected.
+  final Map<String, TextEditingController> _textCtrls = {};
+
+  TextEditingController _textCtrl(String key, String text) =>
+      _textCtrls.putIfAbsent(key, () => TextEditingController(text: text));
 
   static const List<String> _palette = [
     '#111111',
@@ -94,18 +115,23 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
             ))
         .toList();
 
+    // Temporary ids must not collide with ids already in use (e.g. groups imported from a sheet).
+    final usedIds = [for (final g in _groups) ...[g.id, for (final o in g.options) o.id]];
+    _nextTempId = usedIds.fold<int>(0, (lowest, id) => id < lowest ? id : lowest) - 1;
+
     // If new item and groups are empty, pre-fill from schema templates
-    if (_groups.isEmpty && widget.schema != null) {
+    if (_groups.isEmpty && widget.schema != null && widget.prefillTemplates) {
       for (final t in widget.schema!.optionTemplates) {
+        final isAxis = t.isVariantAxis && widget.schema!.variantStock != 'off';
         _groups.add(MenuItemOptionGroup(
           id: _newTempId(),
           templateKey: t.key,
           name: t.name,
           displayType: t.displayType,
-          minSelect: t.minSelect,
-          maxSelect: t.maxSelect,
-          isVariantAxis:
-              t.isVariantAxis && widget.schema!.variantStock != 'off',
+          // The server requires a variant axis to pick exactly one option.
+          minSelect: isAxis ? 1 : t.minSelect,
+          maxSelect: isAxis ? 1 : t.maxSelect,
+          isVariantAxis: isAxis,
           sortOrder: _groups.length,
           options: t.values
               .map((v) => MenuItemOption(
@@ -125,6 +151,14 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
         });
       }
     }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _textCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
   }
 
   void _notify() {
@@ -226,9 +260,9 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
   int get _axisCount => _groups.where((g) => g.isVariantAxis).length;
 
   void _addGroup() {
-    if (_groups.length >= (widget.schema?.limits['max_groups'] ?? 10)) {
+    if (_groups.length >= _maxGroups) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Maximum 10 option groups allowed')),
+        SnackBar(content: Text('Maximum $_maxGroups option groups allowed')),
       );
       return;
     }
@@ -248,7 +282,34 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
     _notify();
   }
 
-  void _removeGroup(int index) {
+  /// Removing an option or axis drops the combinations that use it. If any of them carry stock,
+  /// the merchant confirms first, because that stock leaves with them.
+  Future<bool> _confirmStockLoss(Set<int> optionIds) async {
+    final stocked = widget.variants
+        .where((v) => v.stockQuantity != null && v.optionIds.any(optionIds.contains))
+        .length;
+    if (stocked == 0) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove stock too?'),
+        content: Text('$stocked combination${stocked == 1 ? '' : 's'} with stock will be removed, '
+            'and their counts with them.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove', style: TextStyle(color: AppTheme.error)),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _removeGroup(int index) async {
+    final ids = _groups[index].options.map((o) => o.id).toSet();
+    if (!await _confirmStockLoss(ids) || !mounted) return;
     setState(() {
       _groups.removeAt(index);
     });
@@ -257,10 +318,9 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
 
   void _addOption(int groupIndex) {
     final group = _groups[groupIndex];
-    if (group.options.length >=
-        (widget.schema?.limits['max_values_per_group'] ?? 30)) {
+    if (group.options.length >= _maxValuesPerGroup) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Maximum 30 options per group allowed')),
+        SnackBar(content: Text('Maximum $_maxValuesPerGroup options per group allowed')),
       );
       return;
     }
@@ -277,8 +337,54 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
     _notify();
   }
 
-  void _removeOption(int groupIndex, int optIndex) {
+  /// Copies a group with some fields replaced. Used by the controls that edit one field at a time.
+  MenuItemOptionGroup _copyGroup(MenuItemOptionGroup g, {int? minSelect, int? maxSelect}) {
+    return MenuItemOptionGroup(
+      id: g.id,
+      templateKey: g.templateKey,
+      name: g.name,
+      displayType: g.displayType,
+      minSelect: minSelect ?? g.minSelect,
+      maxSelect: maxSelect ?? g.maxSelect,
+      isVariantAxis: g.isVariantAxis,
+      sortOrder: g.sortOrder,
+      options: g.options,
+    );
+  }
+
+  MenuItemOption _copyOption(MenuItemOption o, {bool? isDefault}) {
+    return MenuItemOption(
+      id: o.id,
+      name: o.name,
+      priceDelta: o.priceDelta,
+      swatchHex: o.swatchHex,
+      imageUrl: o.imageUrl,
+      isAvailable: o.isAvailable,
+      isDefault: isDefault ?? o.isDefault,
+      sortOrder: o.sortOrder,
+    );
+  }
+
+  /// Marks an option as the default. A single-choice group has only one default, so the others
+  /// are cleared.
+  void _toggleDefault(int groupIndex, int optIndex) {
+    final group = _groups[groupIndex];
+    final becomesDefault = !group.options[optIndex].isDefault;
+    setState(() {
+      for (var i = 0; i < group.options.length; i++) {
+        if (i == optIndex) {
+          group.options[i] = _copyOption(group.options[i], isDefault: becomesDefault);
+        } else if (becomesDefault && group.maxSelect <= 1) {
+          group.options[i] = _copyOption(group.options[i], isDefault: false);
+        }
+      }
+    });
+    _notify();
+  }
+
+  Future<void> _removeOption(int groupIndex, int optIndex) async {
     final removed = _groups[groupIndex].options[optIndex];
+    if (!await _confirmStockLoss({removed.id}) || !mounted) return;
     setState(() {
       _groups[groupIndex].options.removeAt(optIndex);
       _pendingImages.remove(removed.id);
@@ -349,6 +455,7 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
             final allowCustom = _allowCustomValues(group);
 
             return Container(
+              key: ValueKey('option-group-${group.id}'),
               margin: const EdgeInsets.only(bottom: 16),
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -495,8 +602,37 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Variant Axis Switch (Track Stock)
-                  if (variantStockAllowed) ...[
+                  // How many choices the customer may make. Axis groups always pick one.
+                  if (!group.isVariantAxis) ...[
+                    DropdownButtonFormField<int>(
+                      key: ValueKey('max-select-${group.id}-${group.maxSelect}'),
+                      initialValue: group.maxSelect,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                          labelText: 'Choices allowed', isDense: true),
+                      items: [
+                        for (var n = 1;
+                            n <= math.min(_maxValuesPerGroup, math.max(group.options.length, group.maxSelect));
+                            n++)
+                          DropdownMenuItem(
+                              value: n,
+                              child: Text(n == 1 ? 'Pick 1' : 'Pick up to $n')),
+                      ],
+                      onChanged: (val) {
+                        if (val == null) return;
+                        setState(() {
+                          _groups[idx] = _copyGroup(group,
+                              maxSelect: val,
+                              minSelect: group.minSelect > val ? val : null);
+                        });
+                        _notify();
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // Variant axis switch
+                  if (variantStockAllowed || group.isVariantAxis) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
@@ -514,14 +650,16 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Track stock for this option (Variant Axis)',
+                                  'Use as a variant axis (e.g. size, colour)',
                                   style: GoogleFonts.inter(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13,
                                   ),
                                 ),
                                 Text(
-                                  'Creates separate stock combinations (e.g. Size × Colour)',
+                                  variantStockAllowed
+                                      ? 'Creates separate stock combinations (e.g. Size × Colour)'
+                                      : 'Not available for this category. Turn off to save.',
                                   style: GoogleFonts.inter(
                                       fontSize: 11, color: AppTheme.muted),
                                 ),
@@ -531,22 +669,37 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                           Switch.adaptive(
                             value: group.isVariantAxis,
                             activeTrackColor: AppTheme.primary,
-                            onChanged: (val) {
-                              if (val && _axisCount >= 3) {
+                            onChanged: (val) async {
+                              if (val && !variantStockAllowed) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                       content: Text(
-                                          'Maximum 3 variant axes allowed')),
+                                          'Variants are not available for this category.')),
                                 );
                                 return;
                               }
+                              if (val && _axisCount >= _maxAxes) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text(
+                                          'Maximum $_maxAxes variant axes allowed')),
+                                );
+                                return;
+                              }
+                              // Turning an axis off removes its combinations, and any stock on them.
+                              if (!val &&
+                                  !await _confirmStockLoss(group.options.map((o) => o.id).toSet())) {
+                                return;
+                              }
+                              if (!mounted) return;
                               setState(() {
                                 _groups[idx] = MenuItemOptionGroup(
                                   id: group.id,
                                   templateKey: group.templateKey,
                                   name: group.name,
                                   displayType: group.displayType,
-                                  minSelect: val ? 1 : group.minSelect,
+                                  // A group that stops being an axis is no longer required.
+                                  minSelect: val ? 1 : 0,
                                   maxSelect: val ? 1 : group.maxSelect,
                                   isVariantAxis: val,
                                   sortOrder: group.sortOrder,
@@ -600,7 +753,8 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                               _optionThumb(opt),
                               Expanded(
                                 child: TextFormField(
-                                  initialValue: opt.name,
+                                  controller: _textCtrl('name-${opt.id}', opt.name),
+                                  onTap: () => selectAllText(_textCtrl('name-${opt.id}', opt.name)),
                                   decoration: const InputDecoration(
                                     hintText: 'Option name (e.g. M)',
                                     isDense: true,
@@ -628,17 +782,17 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                             ],
                           ),
                           // Row 2: price delta + available toggle
-                          if (!group.isVariantAxis)
-                            Padding(
+                          Padding(
                               padding: const EdgeInsets.only(top: 4),
                               child: Row(
                                 children: [
                                   SizedBox(
                                     width: 120,
                                     child: TextFormField(
-                                      initialValue: opt.priceDelta > 0
-                                          ? opt.priceDelta.toString()
-                                          : '',
+                                      controller: _textCtrl(
+                                          'price-${opt.id}', priceFieldText(opt.priceDelta)),
+                                      onTap: () => selectAllText(_textCtrl(
+                                          'price-${opt.id}', priceFieldText(opt.priceDelta))),
                                       keyboardType:
                                           const TextInputType.numberWithOptions(
                                               decimal: true),
@@ -665,6 +819,15 @@ class _OptionGroupsEditorState extends State<OptionGroupsEditor> {
                                     ),
                                   ),
                                   const Spacer(),
+                                  IconButton(
+                                    icon: Icon(
+                                      opt.isDefault ? Icons.star_rounded : Icons.star_border_rounded,
+                                      color: opt.isDefault ? AppTheme.primary : AppTheme.muted,
+                                      size: 22,
+                                    ),
+                                    tooltip: opt.isDefault ? 'Default option' : 'Make default',
+                                    onPressed: () => _toggleDefault(idx, optIdx),
+                                  ),
                                   IconButton(
                                     icon: Icon(
                                       opt.isAvailable

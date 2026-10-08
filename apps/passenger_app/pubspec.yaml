@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.1.6+17
+version: 1.1.8+19
 
 environment: { sdk: ">=3.6.0 <4.0.0" }
 # Dependencies specify other packages that your package needs in order to work.
@@ -32,6 +32,7 @@ dependencies:
   provider: ^6.0.5
   core:
     path: ../../packages/core
+  flutter_secure_storage: ^9.2.2
   geolocator: ^14.0.2
   shared_preferences: ^2.2.3
   image_picker: ^1.1.2
@@ -51,6 +52,7 @@ dependencies:
   url_launcher: ^6.3.0
   google_sign_in: ^6.2.1
   sign_in_with_apple: ^7.0.1
+  shorebird_code_push: ^2.0.7
  
 
   cached_network_image: ^3.4.1
@@ -86,6 +88,8 @@ flutter:
     - .env
     - Caplog-Logo-V1.png
     - Caplog-Logomark.png
+    - assets/images/
+    - shorebird.yaml
 
 flutter_launcher_icons:
   android: true

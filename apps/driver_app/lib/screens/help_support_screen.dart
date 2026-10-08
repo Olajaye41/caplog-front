@@ -1,5 +1,6 @@
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
+import 'package:core/user_message.dart';
 import 'package:core/config.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
@@ -9,15 +10,15 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:core/ui_primitives.dart';
 import 'terms_privacy_screen.dart';
 
-class DriverHelpSupportScreen extends StatefulWidget {
-  const DriverHelpSupportScreen({super.key});
+class RiderHelpSupportScreen extends StatefulWidget {
+  const RiderHelpSupportScreen({super.key});
 
   @override
-  State<DriverHelpSupportScreen> createState() =>
-      _DriverHelpSupportScreenState();
+  State<RiderHelpSupportScreen> createState() =>
+      _RiderHelpSupportScreenState();
 }
 
-class _DriverHelpSupportScreenState extends State<DriverHelpSupportScreen> {
+class _RiderHelpSupportScreenState extends State<RiderHelpSupportScreen> {
   bool _loading = true;
   String? _error;
   SupportMeta? _meta;
@@ -54,7 +55,7 @@ class _DriverHelpSupportScreenState extends State<DriverHelpSupportScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userMessage(err, fallback: 'Unable to load support options right now.');
         _meta = SupportMeta.fallback(role: 'driver');
         _loading = false;
       });
@@ -163,7 +164,7 @@ class _DriverHelpSupportScreenState extends State<DriverHelpSupportScreen> {
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (c) => const DriverTermsPrivacyScreen()),
+                            builder: (c) => const RiderTermsPrivacyScreen()),
                       ),
                       leading: Container(
                         padding: const EdgeInsets.all(8),
@@ -246,7 +247,14 @@ class _DriverHelpSupportScreenState extends State<DriverHelpSupportScreen> {
                 } catch (err) {
                   if (!sheetCtx.mounted) return;
                   ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(content: Text('Unable to submit ticket: $err')),
+                    SnackBar(
+                      content: Text(
+                        userMessage(
+                          err,
+                          fallback: 'Unable to submit ticket. Please try again.',
+                        ),
+                      ),
+                    ),
                   );
                 } finally {
                   if (sheetCtx.mounted) {
@@ -359,7 +367,7 @@ class SupportMeta {
         SupportFaq(
           question: 'How do I report an issue?',
           answer:
-              'Open the completed trip details and tap "Report an issue" to submit a ticket.',
+              'Open the completed delivery details and tap "Report an issue" to submit a ticket.',
         ),
       ],
       reasons: _fallbackReasons(role),
@@ -392,9 +400,9 @@ class SupportMeta {
       ];
     }
     return const [
-      SupportReason('driver_late', 'Driver late'),
+      SupportReason('driver_late', 'Rider late'),
       SupportReason('package_issue', 'Package issue'),
-      SupportReason('wrong_driver', 'Wrong driver'),
+      SupportReason('wrong_driver', 'Wrong rider'),
       SupportReason('payment_issue', 'Payment issue'),
       SupportReason('safety_concern', 'Safety concern'),
       SupportReason('app_bug', 'App issue'),
@@ -581,6 +589,8 @@ class _ActionCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: AppTheme.muted),
             ),
           ],

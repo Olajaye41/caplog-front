@@ -156,11 +156,105 @@ void main() {
 
       expect(find.text('Size'), findsWidgets);
       // Group name is locked as Text, not an editable TextFormField
-      expect(find.byType(TextFormField), findsNWidgets(2)); // Only the 2 options have TextFormFields
+      // Only the 2 options have TextFormFields (name and price each); the group name is locked text
+      expect(find.byType(TextFormField), findsNWidgets(4));
       // Locked group has no delete icon button
       expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       // allowCustomValues is false, so no Add Option button
       expect(find.text('Add Size'), findsNothing);
+    });
+
+    testWidgets('editing an item does not add template groups it never had', (tester) async {
+      setLargeViewport(tester);
+      List<MenuItemOptionGroup>? notified;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: OptionGroupsEditor(
+              schema: testSchema,
+              initialGroups: const [],
+              prefillTemplates: false,
+              onGroupsChanged: (g) => notified = g,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(notified, isNull);
+      expect(find.text('Size'), findsNothing);
+    });
+
+    testWidgets('variant prices include each option price delta, as the server charges them', (tester) async {
+      setLargeViewport(tester);
+
+      final axisGroups = [
+        MenuItemOptionGroup(
+          id: 1,
+          name: 'Size',
+          isVariantAxis: true,
+          options: [
+            MenuItemOption(id: 10, name: 'S', isAvailable: true),
+            MenuItemOption(id: 11, name: 'L', priceDelta: 500, isAvailable: true),
+          ],
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: VariantStockGrid(
+                axisGroups: axisGroups,
+                existingVariants: const [],
+                basePrice: 2500.0,
+                schema: testSchema,
+                onVariantsChanged: (_, __) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final prices = tester.widgetList<EditableText>(find.byType(EditableText)).map((e) => e.controller.text);
+      expect(prices, containsAll(['2500', '3000']));
+    });
+
+    testWidgets('an axis already on an item stays visible and can be turned off in a category without variants', (tester) async {
+      setLargeViewport(tester);
+      List<MenuItemOptionGroup>? notified;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: OptionGroupsEditor(
+              schema: ItemSchema(variantStock: 'off'),
+              initialGroups: [
+                MenuItemOptionGroup(
+                  id: 1,
+                  name: 'Size',
+                  minSelect: 1,
+                  maxSelect: 1,
+                  isVariantAxis: true,
+                  options: [MenuItemOption(id: 10, name: 'S', isAvailable: true)],
+                ),
+              ],
+              onGroupsChanged: (g) => notified = g,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not available for this category. Turn off to save.'), findsOneWidget);
+
+      // Turning it off clears the required flag, and the option is kept.
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      expect(notified!.single.isVariantAxis, false);
+      expect(notified!.single.minSelect, 0);
     });
 
     testWidgets('allows adding custom values when allowCustomValues is true', (tester) async {
@@ -198,7 +292,7 @@ void main() {
       await tester.tap(find.text('Add Colour'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextFormField), findsNWidgets(3)); // Group name + 2 options
+      expect(find.byType(TextFormField), findsNWidgets(5)); // Group name + 2 options, each with name and price
     });
 
     testWidgets('new groups and options get distinct, non-zero temporary IDs', (tester) async {

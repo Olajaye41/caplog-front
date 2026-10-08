@@ -20,8 +20,9 @@
 
     <application
         android:name="${applicationName}"
-        android:label="Caplog"
+        android:label="caplog Deliveries"
         android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true">
 
@@ -53,6 +54,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="caplog" />
+            </intent-filter>
         </activity>
 
         <service
@@ -81,5 +88,3 @@
         </intent>
     </queries>
 </manifest>
-
-

@@ -1,5 +1,6 @@
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -8,18 +9,29 @@ import '../api_config.dart';
 import 'package:core/api_client.dart';
 import 'package:core/ui_primitives.dart';
 
-class DriverEarningsScreen extends StatefulWidget {
-  const DriverEarningsScreen({super.key});
+class RiderEarningsScreen extends StatefulWidget {
+  const RiderEarningsScreen({
+    super.key,
+    this.apiClient,
+  });
+
+  final ApiClient? apiClient;
 
   @override
-  State<DriverEarningsScreen> createState() => _DriverEarningsScreenState();
+  State<RiderEarningsScreen> createState() => _RiderEarningsScreenState();
 }
 
-class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
+class _RiderEarningsScreenState extends State<RiderEarningsScreen> {
   bool _loading = true;
+  bool _hasLoaded = false;
   String? _error;
   String _currency = 'NGN';
+  double _todayTotal = 0;
   double _weekTotal = 0;
+  double _monthTotal = 0;
+  int _weekTripCount = 0;
+  double _cashCollectedWeek = 0;
+  double _commissionWeek = 0;
   double _weekHours = 0;
   double _avgPerRide = 0;
   double _rating = 5.0;
@@ -33,6 +45,7 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -48,7 +61,7 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
       return;
     }
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
 
     try {
       final results = await Future.wait([
@@ -60,7 +73,12 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
       final tripsPayload = safeMap(results[1]);
       final rides = (tripsPayload['rides'] as List?) ?? const [];
 
+      final todayTotal = _readDouble(earnings['today_total']) ?? 0;
       final weekTotal = _readDouble(earnings['week_total']) ?? 0;
+      final monthTotal = _readDouble(earnings['month_total']) ?? 0;
+      final weekTripCount = _readInt(earnings['week_trip_count']);
+      final cashCollectedWeek = _readDouble(earnings['cash_collected_week']) ?? 0;
+      final commissionWeek = _readDouble(earnings['commission_week']) ?? 0;
       final currency = earnings['currency']?.toString() ?? 'NGN';
 
       final completedTrips = rides
@@ -71,36 +89,50 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
 
       final now = DateTime.now();
       final weekStart = now.subtract(const Duration(days: 6));
-      final recent = completedTrips
-          .where((ride) {
-            final completedAt = _parseDate(ride['completed_at']);
-            return completedAt != null && completedAt.isAfter(weekStart);
-          })
-          .toList();
+      final recent = completedTrips.where((ride) {
+        final completedAt = _parseDate(ride['completed_at']);
+        return completedAt != null && completedAt.isAfter(weekStart);
+      }).toList();
 
       final weeklyHours = _sumHours(recent);
+      final totalTrips = weekTripCount ?? recent.length;
       final avgPerRide =
-          recent.isEmpty ? 0.0 : (weekTotal / recent.length.toDouble());
+          totalTrips == 0 ? 0.0 : (weekTotal / totalTrips.toDouble());
 
       final weekSeries = _buildWeekSeries(recent, now);
-      final recentTrips = completedTrips.take(5).toList();
-      final rating = _readDouble(safeMap(auth.user?['driver'])['rating']) ?? 5.0;
+
+      final earningsTrips = (earnings['trips'] as List?)
+          ?.whereType<Map>()
+          .map(safeMap)
+          .toList();
+      final recentTrips = (earningsTrips != null && earningsTrips.isNotEmpty)
+          ? earningsTrips
+          : completedTrips.take(20).toList();
+
+      final rating =
+          _readDouble(safeMap(auth.user?['driver'])['rating']) ?? 5.0;
 
       if (!mounted) return;
       setState(() {
         _currency = currency;
+        _todayTotal = todayTotal;
         _weekTotal = weekTotal;
+        _monthTotal = monthTotal;
+        _weekTripCount = totalTrips;
+        _cashCollectedWeek = cashCollectedWeek;
+        _commissionWeek = commissionWeek;
         _weekHours = weeklyHours;
         _avgPerRide = avgPerRide;
         _rating = rating;
         _weekSeries = weekSeries;
         _recentTrips = recentTrips;
+        _hasLoaded = true;
         _loading = false;
       });
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userFacingError(err);
         _loading = false;
       });
     }
@@ -113,35 +145,63 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
         children: [
           PremiumHeader(
             title: 'Earnings',
-            subtitle: 'You earned ${formatMoney(_weekTotal, currency: _currency)} this week',
+            subtitle: _error != null && !_hasLoaded
+                ? 'Earnings unavailable'
+                : 'You earned ${formatMoney(_weekTotal, currency: _currency)} this week',
             onBack: () => Navigator.maybePop(context),
             bottom: GradientCard(
-              colors: [Colors.white.withValues(alpha: 0.15), Colors.white.withValues(alpha: 0.05)],
+              colors: [
+                Colors.white.withValues(alpha: 0.15),
+                Colors.white.withValues(alpha: 0.05)
+              ],
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('WEEKLY PROGRESS', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w800, fontSize: 10, letterSpacing: 1.2)),
+                  const Text('WEEKLY PROGRESS',
+                      style: TextStyle(
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 10,
+                          letterSpacing: 1.2)),
                   const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(_currency, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 4),
-                      AnimatedCounter(
-                        value: _weekTotal,
-                        style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1),
-                        decimals: 0,
+                  if (_error != null && !_hasLoaded)
+                    const Text(
+                      '--',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
                       ),
-                    ],
-                  ),
+                    )
+                  else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(_currency,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600)),
+                        const SizedBox(width: 4),
+                        AnimatedCounter(
+                          value: _weekTotal,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 36,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -1),
+                          decimals: 0,
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ),
           ),
           Expanded(
-            child: _loading
+            child: _loading && !_hasLoaded
                 ? const Center(child: ShimmerLoader(height: 200))
                 : RefreshIndicator(
                     onRefresh: _load,
@@ -151,56 +211,105 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
                       children: [
                         if (_error != null)
-                          SurfaceCard(
-                            color: Colors.redAccent.withValues(alpha: 0.05),
-                            child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+                          NetworkErrorNotice(
+                            message: _error!,
+                            stale: _hasLoaded,
+                            onRetry: _load,
+                            onSignIn: isAuthError(_error)
+                                ? () => Navigator.pushNamed(context, '/login')
+                                : null,
                           ),
-                        
-                        _SectionHeader(title: 'Overview'),
-                        TwoCol(
-                          children: [
-                            StatTile(
-                              label: 'Total Rides',
-                              value: _weekSeries.fold<int>(0, (sum, item) => sum + item.rides).toString(),
-                              icon: Icons.delivery_dining_rounded,
-                              color: AppTheme.primary,
-                            ),
-                            StatTile(
-                              label: 'Hours Online',
-                              value: _weekHours.toStringAsFixed(1),
-                              icon: Icons.schedule_rounded,
-                              color: Colors.blueAccent,
-                            ),
-                            StatTile(
-                              label: 'Avg/Ride',
-                              value: formatMoney(_avgPerRide, currency: _currency),
-                              icon: Icons.payments_rounded,
-                              color: AppTheme.accent,
-                            ),
-                            StatTile(
-                              label: 'Rating',
-                              value: _rating.toStringAsFixed(1),
-                              icon: Icons.star_rounded,
-                              color: Colors.orangeAccent,
-                            ),
-                          ],
-                        ),
-                        
-                        const SizedBox(height: 32),
-                        _SectionHeader(title: 'Weekly Breakdown'),
-                        _ChartCard(series: _weekSeries, currency: _currency),
-                        
-                        const SizedBox(height: 32),
-                        _SectionHeader(title: 'Recent Trips'),
-                        if (_recentTrips.isEmpty)
-                          const Center(child: Text('No recent trips', style: TextStyle(color: AppTheme.muted)))
-                        else
-                          ...List.generate(_recentTrips.length, (i) {
-                            return SlideUpItem(
-                              index: i,
-                              child: _TripRow(trip: _recentTrips[i], currency: _currency),
-                            );
-                          }),
+                        if (_error == null || _hasLoaded) ...[
+                          const _SectionHeader(title: 'Overview'),
+                          TwoCol(
+                            children: [
+                              StatTile(
+                                label: 'Today',
+                                value: formatMoney(_todayTotal, currency: _currency),
+                                icon: Icons.today_rounded,
+                                color: AppTheme.primary,
+                              ),
+                              StatTile(
+                                label: 'This Week',
+                                value: formatMoney(_weekTotal, currency: _currency),
+                                icon: Icons.date_range_rounded,
+                                color: AppTheme.accent,
+                              ),
+                              StatTile(
+                                label: 'This Month',
+                                value: formatMoney(_monthTotal, currency: _currency),
+                                icon: Icons.calendar_month_rounded,
+                                color: Colors.blueAccent,
+                              ),
+                              StatTile(
+                                label: 'Total Deliveries',
+                                value: _weekTripCount.toString(),
+                                icon: Icons.delivery_dining_rounded,
+                                color: Colors.orangeAccent,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionHeader(title: 'Cash vs Commission'),
+                          TwoCol(
+                            children: [
+                              StatTile(
+                                label: 'Cash Collected',
+                                value: formatMoney(_cashCollectedWeek, currency: _currency),
+                                icon: Icons.payments_outlined,
+                                color: AppTheme.success,
+                              ),
+                              StatTile(
+                                label: 'Commission',
+                                value: formatMoney(_commissionWeek, currency: _currency),
+                                icon: Icons.account_balance_wallet_outlined,
+                                color: AppTheme.warning,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionHeader(title: 'Performance'),
+                          TwoCol(
+                            children: [
+                              StatTile(
+                                label: 'Hours Online',
+                                value: _weekHours.toStringAsFixed(1),
+                                icon: Icons.schedule_rounded,
+                                color: Colors.blueAccent,
+                              ),
+                              StatTile(
+                                label: 'Avg/Delivery',
+                                value:
+                                    formatMoney(_avgPerRide, currency: _currency),
+                                icon: Icons.payments_rounded,
+                                color: AppTheme.accent,
+                              ),
+                              StatTile(
+                                label: 'Rating',
+                                value: _rating.toStringAsFixed(1),
+                                icon: Icons.star_rounded,
+                                color: Colors.orangeAccent,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 32),
+                          const _SectionHeader(title: 'Weekly Breakdown'),
+                          _ChartCard(series: _weekSeries, currency: _currency),
+                          const SizedBox(height: 32),
+                          const _SectionHeader(title: 'Recent Deliveries'),
+                          if (_recentTrips.isEmpty)
+                            const Center(
+                                child: Text('No recent deliveries',
+                                    style: TextStyle(color: AppTheme.muted)))
+                          else
+                            ...List.generate(_recentTrips.length, (i) {
+                              return SlideUpItem(
+                                index: i,
+                                child: _TripRow(
+                                    trip: _recentTrips[i], currency: _currency),
+                              );
+                            }),
+                        ],
                       ],
                     ),
                   ),
@@ -220,161 +329,11 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 16, left: 4),
       child: Text(
         title.toUpperCase(),
-        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: AppTheme.muted, letterSpacing: 1.1),
-      ),
-    );
-  }
-}
-
-class _Header extends StatelessWidget {
-  const _Header({required this.onBack});
-
-  final VoidCallback onBack;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppTheme.primary, AppTheme.secondary],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x33000000),
-            blurRadius: 18,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back_ios_new),
-                color: AppTheme.surface,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Earnings',
-            style: TextStyle(
-              color: AppTheme.surface,
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Track your weekly progress and ride payouts.',
-            style: TextStyle(color: Color(0xFFE3F4EA)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatsGrid extends StatelessWidget {
-  const _StatsGrid({
-    required this.currency,
-    required this.weekTotal,
-    required this.weekHours,
-    required this.avgPerRide,
-    required this.rating,
-    required this.ridesCount,
-  });
-
-  final String currency;
-  final double weekTotal;
-  final double weekHours;
-  final double avgPerRide;
-  final double rating;
-  final int ridesCount;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      children: [
-        _StatCard(
-          title: 'This week',
-          value: formatMoney(weekTotal, currency: currency),
-          icon: Icons.payments_outlined,
-        ),
-        _StatCard(
-          title: 'Completed rides',
-          value: ridesCount.toString(),
-          icon: Icons.delivery_dining_rounded,
-        ),
-        _StatCard(
-          title: 'Hours on road',
-          value: weekHours.toStringAsFixed(1),
-          icon: Icons.schedule_rounded,
-        ),
-        _StatCard(
-          title: 'Avg per ride',
-          value: formatMoney(avgPerRide, currency: currency),
-          icon: Icons.bar_chart_rounded,
-        ),
-        _StatCard(
-          title: 'Rating',
-          value: rating.toStringAsFixed(1),
-          icon: Icons.star_rounded,
-        ),
-      ],
-    );
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  const _StatCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-  });
-
-  final String title;
-  final String value;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: (MediaQuery.of(context).size.width - 52) / 2,
-      child: SurfaceCard(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppTheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(icon, color: AppTheme.primary),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              value,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              title,
-              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
-            ),
-          ],
-        ),
+        style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 13,
+            color: AppTheme.muted,
+            letterSpacing: 1.1),
       ),
     );
   }
@@ -488,37 +447,6 @@ class _ChartCard extends StatelessWidget {
   }
 }
 
-class _RecentTrips extends StatelessWidget {
-  const _RecentTrips({required this.trips, required this.currency});
-
-  final List<Map<String, dynamic>> trips;
-  final String currency;
-
-  @override
-  Widget build(BuildContext context) {
-    return SurfaceCard(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Recent trips',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-          ),
-          const SizedBox(height: 12),
-          if (trips.isEmpty)
-            const Text(
-              'No completed trips yet.',
-              style: TextStyle(color: AppTheme.muted),
-            )
-          else
-            ...trips.map((trip) => _TripRow(trip: trip, currency: currency)),
-        ],
-      ),
-    );
-  }
-}
-
 class _TripRow extends StatelessWidget {
   const _TripRow({required this.trip, required this.currency});
 
@@ -529,7 +457,7 @@ class _TripRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final pickup = trip['pickup_address']?.toString() ?? '';
     final dropoff = trip['dropoff_address']?.toString() ?? '';
-    final earnings = _driverEarnings(trip);
+    final earnings = _riderEarnings(trip);
     final completedAt = _parseDate(trip['completed_at']);
     final label = completedAt == null
         ? 'Completed'
@@ -604,7 +532,7 @@ List<_DailyEarnings> _buildWeekSeries(
     if (completedAt == null) continue;
     final key = _dayKey(completedAt);
     if (!totals.containsKey(key)) continue;
-    totals[key] = (totals[key] ?? 0) + _driverEarnings(trip);
+    totals[key] = (totals[key] ?? 0) + _riderEarnings(trip);
     rides[key] = (rides[key] ?? 0) + 1;
   }
 
@@ -656,7 +584,16 @@ double? _readDouble(dynamic value) {
   return null;
 }
 
-double _driverEarnings(Map<String, dynamic> trip) {
+int? _readInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
+double _riderEarnings(Map<String, dynamic> trip) {
+  final payout = _readDouble(trip['payout']);
+  if (payout != null) return payout;
   final explicit = _readDouble(trip['estimated_earnings']);
   if (explicit != null) return explicit;
   final fare = _readDouble(trip['fare']) ?? 0;

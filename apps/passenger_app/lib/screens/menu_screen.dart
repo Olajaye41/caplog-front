@@ -1,6 +1,7 @@
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
+import 'package:core/app_update/ota_update_info_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -27,7 +28,7 @@ class PassengerMenuScreen extends StatelessWidget {
         children: [
           PremiumHeader(
             title: 'Menu',
-            subtitle: 'Manage your settings and ride activity',
+            subtitle: 'Manage your settings and delivery activity',
             onBack: () => Navigator.pop(context),
             bottom: _ProfileSummary(
               name: fullName,
@@ -48,7 +49,8 @@ class PassengerMenuScreen extends StatelessWidget {
                       icon: Icons.person_rounded,
                       title: 'Edit Profile',
                       subtitle: 'Update your personal information',
-                      onTap: () => Navigator.pushNamed(context, '/edit-profile'),
+                      onTap: () =>
+                          Navigator.pushNamed(context, '/edit-profile'),
                     ),
                     _MenuTile(
                       icon: Icons.credit_card_rounded,
@@ -70,15 +72,38 @@ class PassengerMenuScreen extends StatelessWidget {
                   tiles: [
                     _MenuTile(
                       icon: Icons.history_rounded,
-                      title: 'Ride History',
-                      subtitle: 'View all your past trips',
+                      title: 'Delivery History',
+                      subtitle: 'View all your past deliveries',
                       onTap: () => Navigator.pushNamed(context, '/history'),
                     ),
                     _MenuTile(
                       icon: Icons.notifications_active_rounded,
                       title: 'Notifications',
                       subtitle: 'Manage preferences',
-                      onTap: () => Navigator.pushNamed(context, '/notifications'),
+                      onTap: () =>
+                          Navigator.pushNamed(context, '/notifications'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                _Section(
+                  title: 'Marketplace',
+                  tiles: [
+                    _MenuTile(
+                      icon: Icons.receipt_long_rounded,
+                      title: 'Order History',
+                      subtitle: 'View all your marketplace orders',
+                      onTap: () => Navigator.pushNamed(
+                        context,
+                        '/history',
+                        arguments: {'tab': 'orders'},
+                      ),
+                    ),
+                    _MenuTile(
+                      icon: Icons.storefront_rounded,
+                      title: 'Browse Marketplace',
+                      subtitle: 'Explore local merchants near you',
+                      onTap: () => Navigator.pushNamed(context, '/merchants'),
                     ),
                   ],
                 ),
@@ -95,7 +120,7 @@ class PassengerMenuScreen extends StatelessWidget {
                     _MenuTile(
                       icon: Icons.support_agent_rounded,
                       title: 'Help & Support',
-                      subtitle: 'Get help with your rides',
+                      subtitle: 'Get help with your deliveries',
                       onTap: () => Navigator.pushNamed(context, '/help'),
                     ),
                     _MenuTile(
@@ -107,25 +132,43 @@ class PassengerMenuScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 32),
-                OutlinedButton.icon(
-                  onPressed: () {
-                    context.read<AuthStore>().logout();
-                    Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
-                  },
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.redAccent,
-                    side: const BorderSide(color: Colors.redAccent, width: 1.5),
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.rMd)),
+                if (auth.isLoggedIn)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      context.read<AuthStore>().logout();
+                      Navigator.pushNamedAndRemoveUntil(
+                          context, '/login', (route) => false);
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.redAccent,
+                      side: const BorderSide(color: Colors.redAccent, width: 1.5),
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppTheme.rMd)),
+                    ),
+                    icon: const Icon(Icons.logout_rounded),
+                    label: const Text('Log Out'),
+                  )
+                else
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.pushNamedAndRemoveUntil(
+                        context, '/login', (route) => false),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppTheme.rMd)),
+                    ),
+                    icon: const Icon(Icons.login_rounded),
+                    label: const Text('Sign In'),
                   ),
-                  icon: const Icon(Icons.logout_rounded),
-                  label: const Text('Log Out'),
-                ),
                 const SizedBox(height: 16),
                 const Center(
-                  child: Text(
-                    'Caplog v1.1.6',
-                    style: TextStyle(color: AppTheme.muted, fontSize: 13, fontWeight: FontWeight.w500),
+                  child: OtaUpdateInfoWidget(
+                    appName: 'Caplog Deliveries',
+                    fallbackVersion: 'v1.1.7',
+                    appKey: 'passenger',
                   ),
                 ),
               ],
@@ -173,16 +216,21 @@ class _ProfileSummary extends StatelessWidget {
           Container(
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 2),
+              border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.2), width: 2),
             ),
             child: CircleAvatar(
               radius: 34,
               backgroundColor: AppTheme.primary.withValues(alpha: 0.3),
-              backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl!) : null,
+              backgroundImage:
+                  avatarUrl != null ? NetworkImage(avatarUrl!) : null,
               child: avatarUrl == null
                   ? Text(
                       name.isNotEmpty ? name[0].toUpperCase() : '?',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 24, color: Colors.white),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 24,
+                          color: Colors.white),
                     )
                   : null,
             ),
@@ -194,7 +242,11 @@ class _ProfileSummary extends StatelessWidget {
               children: [
                 Text(
                   name,
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 19, color: Colors.white, letterSpacing: -0.5),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 19,
+                      color: Colors.white,
+                      letterSpacing: -0.5),
                 ),
                 const SizedBox(height: 8),
                 _Badge(icon: Icons.phone_rounded, label: phone),
@@ -203,7 +255,8 @@ class _ProfileSummary extends StatelessWidget {
           ),
           IconButton(
             onPressed: onSettings,
-            icon: const Icon(Icons.settings_outlined, color: Colors.white, size: 22),
+            icon: const Icon(Icons.settings_outlined,
+                color: Colors.white, size: 22),
             style: IconButton.styleFrom(
               backgroundColor: Colors.white.withValues(alpha: 0.1),
               padding: const EdgeInsets.all(10),
@@ -235,7 +288,8 @@ class _Badge extends StatelessWidget {
           const SizedBox(width: 6),
           Text(
             label,
-            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
+            style: const TextStyle(
+                color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
           ),
         ],
       ),
@@ -257,7 +311,11 @@ class _Section extends StatelessWidget {
           padding: const EdgeInsets.only(left: 4, bottom: 10),
           child: Text(
             title.toUpperCase(),
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: AppTheme.muted, letterSpacing: 1.2),
+            style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                color: AppTheme.muted,
+                letterSpacing: 1.2),
           ),
         ),
         SurfaceCard(
@@ -292,14 +350,15 @@ class _MenuTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const color = AppTheme.primary;
     return ListTile(
       leading: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: AppTheme.primary.withValues(alpha: 0.1),
+          color: color.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Icon(icon, color: AppTheme.primary, size: 22),
+        child: Icon(icon, color: color, size: 22),
       ),
       title: Text(
         title,
@@ -309,7 +368,8 @@ class _MenuTile extends StatelessWidget {
         subtitle,
         style: const TextStyle(color: AppTheme.muted, fontSize: 12),
       ),
-      trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppTheme.border),
+      trailing: const Icon(Icons.arrow_forward_ios_rounded,
+          size: 14, color: AppTheme.border),
       onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     );
@@ -380,6 +440,7 @@ String _normalizeMediaPath(String path) {
   }
   return value;
 }
+
 String _apiHost() {
   final uri = Uri.parse(apiBase);
   final port = uri.hasPort ? ':${uri.port}' : '';
@@ -391,6 +452,3 @@ String _replaceHost(Uri uri, String base) {
   final original = '${uri.scheme}://${uri.host}$suffix';
   return uri.toString().replaceFirst(original, base);
 }
-
-
-

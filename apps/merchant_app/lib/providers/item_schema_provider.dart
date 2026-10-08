@@ -96,4 +96,9 @@ class ItemSchemaProvider extends ChangeNotifier {
     _schema = schema;
     notifyListeners();
   }
+
+  void setCategoriesForTesting(List<ItemSchemaCategory> categories) {
+    _categories = categories;
+    notifyListeners();
+  }
 }

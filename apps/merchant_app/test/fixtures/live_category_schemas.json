@@ -1,0 +1,279 @@
+{
+    "food-drinks": {
+        "version": 1,
+        "options_enabled": true,
+        "variant_stock": "off",
+        "require_item_image": false,
+        "require_prep_time": true,
+        "prescription_flag": false,
+        "limits": {
+            "max_groups": 10,
+            "max_values_per_group": 30,
+            "max_axes": 3,
+            "max_variants": 100
+        },
+        "attributes": [],
+        "option_templates": [
+            {
+                "key": "protein",
+                "name": "Protein",
+                "display_type": "chips",
+                "min_select": 0,
+                "max_select": 1,
+                "is_variant_axis": false,
+                "requirement": "suggested",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "Beef"
+                    },
+                    {
+                        "name": "Chicken"
+                    },
+                    {
+                        "name": "Fish"
+                    }
+                ]
+            },
+            {
+                "key": "extras",
+                "name": "Extras",
+                "display_type": "list",
+                "min_select": 0,
+                "max_select": 5,
+                "is_variant_axis": false,
+                "requirement": "suggested",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "Fried Plantain",
+                        "price_delta": 500
+                    },
+                    {
+                        "name": "Coleslaw",
+                        "price_delta": 400
+                    },
+                    {
+                        "name": "Extra Sauce",
+                        "price_delta": 300
+                    }
+                ]
+            },
+            {
+                "key": "spice",
+                "name": "Spice level",
+                "display_type": "chips",
+                "min_select": 0,
+                "max_select": 1,
+                "is_variant_axis": false,
+                "requirement": "suggested",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "Mild"
+                    },
+                    {
+                        "name": "Medium"
+                    },
+                    {
+                        "name": "Hot"
+                    }
+                ]
+            }
+        ]
+    },
+    "pharmacy": {
+        "version": 1,
+        "options_enabled": true,
+        "variant_stock": "optional",
+        "require_item_image": false,
+        "require_prep_time": false,
+        "prescription_flag": true,
+        "limits": {
+            "max_groups": 10,
+            "max_values_per_group": 30,
+            "max_axes": 3,
+            "max_variants": 100
+        },
+        "attributes": [
+            {
+                "key": "nafdac_reg_no",
+                "label": "NAFDAC Reg. No.",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "dosage",
+                "label": "Dosage",
+                "type": "text",
+                "required": false
+            }
+        ],
+        "option_templates": [
+            {
+                "key": "pack_size",
+                "name": "Pack size",
+                "display_type": "chips",
+                "min_select": 0,
+                "max_select": 1,
+                "is_variant_axis": true,
+                "requirement": "suggested",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "10 tablets"
+                    },
+                    {
+                        "name": "30 tablets"
+                    },
+                    {
+                        "name": "100 tablets"
+                    }
+                ]
+            }
+        ]
+    },
+    "grocery": {
+        "version": 1,
+        "options_enabled": true,
+        "variant_stock": "optional",
+        "require_item_image": false,
+        "require_prep_time": false,
+        "prescription_flag": false,
+        "limits": {
+            "max_groups": 10,
+            "max_values_per_group": 30,
+            "max_axes": 3,
+            "max_variants": 100
+        },
+        "attributes": [
+            {
+                "key": "brand",
+                "label": "Brand",
+                "type": "text",
+                "required": false
+            }
+        ],
+        "option_templates": [
+            {
+                "key": "size_weight",
+                "name": "Size\/Weight",
+                "display_type": "chips",
+                "min_select": 0,
+                "max_select": 1,
+                "is_variant_axis": true,
+                "requirement": "suggested",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "500g"
+                    },
+                    {
+                        "name": "1kg"
+                    },
+                    {
+                        "name": "2kg"
+                    },
+                    {
+                        "name": "5kg"
+                    }
+                ]
+            }
+        ]
+    },
+    "fashion": {
+        "version": 1,
+        "options_enabled": true,
+        "variant_stock": "required",
+        "require_item_image": true,
+        "require_prep_time": false,
+        "prescription_flag": false,
+        "limits": {
+            "max_groups": 10,
+            "max_values_per_group": 30,
+            "max_axes": 3,
+            "max_variants": 100
+        },
+        "attributes": [
+            {
+                "key": "brand",
+                "label": "Brand",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "material",
+                "label": "Material",
+                "type": "text",
+                "required": false
+            }
+        ],
+        "option_templates": [
+            {
+                "key": "size",
+                "name": "Size",
+                "display_type": "chips",
+                "min_select": 1,
+                "max_select": 1,
+                "is_variant_axis": true,
+                "requirement": "required",
+                "locked": true,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "XS"
+                    },
+                    {
+                        "name": "S"
+                    },
+                    {
+                        "name": "M"
+                    },
+                    {
+                        "name": "L"
+                    },
+                    {
+                        "name": "XL"
+                    },
+                    {
+                        "name": "XXL"
+                    }
+                ]
+            },
+            {
+                "key": "colour",
+                "name": "Colour",
+                "display_type": "swatch",
+                "min_select": 1,
+                "max_select": 1,
+                "is_variant_axis": true,
+                "requirement": "required",
+                "locked": false,
+                "allow_custom_values": true,
+                "values": [
+                    {
+                        "name": "Black",
+                        "swatch_hex": "#111111"
+                    },
+                    {
+                        "name": "White",
+                        "swatch_hex": "#FFFFFF"
+                    },
+                    {
+                        "name": "Navy",
+                        "swatch_hex": "#1F2A44"
+                    },
+                    {
+                        "name": "Red",
+                        "swatch_hex": "#DC2626"
+                    }
+                ]
+            }
+        ]
+    }
+}

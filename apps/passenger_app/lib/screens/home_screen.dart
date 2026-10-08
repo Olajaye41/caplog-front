@@ -10,6 +10,7 @@ import 'package:core/map/route_layer.dart';
 import 'package:core/services/directions_service.dart';
 import 'package:core/services/places_service.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -22,11 +23,39 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+import 'marketplace_hub_screen.dart';
 
 const _paystackOpenChannelId = 'paystack-open-channel';
 
+enum _HomeMode { logistics, marketplace }
+
 class PassengerHomeScreen extends StatefulWidget {
   const PassengerHomeScreen({super.key});
+
+  static const String homeModePrefKey = 'passenger_home_mode';
+
+  /// Preload the persisted home mode into memory so the home screen displays
+  /// the user's preferred mode (Logistics or Marketplace) immediately without flicker.
+  static Future<void> preloadHomeMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(homeModePrefKey);
+      if (saved == 'marketplace') {
+        _PassengerHomeScreenState._persistedHomeMode = _HomeMode.marketplace;
+      } else if (saved == 'logistics') {
+        _PassengerHomeScreenState._persistedHomeMode = _HomeMode.logistics;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  /// Exposed for testing
+  @visibleForTesting
+  static void resetPersistedModeForTesting({bool isMarketplace = false}) {
+    _PassengerHomeScreenState._persistedHomeMode =
+        isMarketplace ? _HomeMode.marketplace : _HomeMode.logistics;
+  }
 
   @override
   State<PassengerHomeScreen> createState() => _PassengerHomeScreenState();
@@ -49,6 +78,51 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   bool _lastFocusedPickup = true;
   bool _selectingLocation = false;
   bool _mapIdleInFlight = false;
+
+  // Dual-mode home state
+  static _HomeMode _persistedHomeMode = _HomeMode.logistics;
+  _HomeMode _homeMode = _persistedHomeMode;
+
+  void _setHomeMode(_HomeMode mode) {
+    if (_homeMode == mode) return;
+    setState(() {
+      _homeMode = mode;
+    });
+    _persistedHomeMode = mode;
+    _saveHomeModePreference(mode);
+  }
+
+  Future<void> _loadHomeModePreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(PassengerHomeScreen.homeModePrefKey);
+      if (saved != null) {
+        final mode = saved == 'marketplace'
+            ? _HomeMode.marketplace
+            : _HomeMode.logistics;
+        _persistedHomeMode = mode;
+        if (mounted && _homeMode != mode) {
+          setState(() {
+            _homeMode = mode;
+          });
+        }
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  Future<void> _saveHomeModePreference(_HomeMode mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        PassengerHomeScreen.homeModePrefKey,
+        mode == _HomeMode.marketplace ? 'marketplace' : 'logistics',
+      );
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
 
   // Map sizing & pin state (use ui.Size to avoid conflict with Map Size)
   ui.Size? _mapSize;
@@ -93,6 +167,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   Timer? _mapIdleDebounce;
   Timer? _driverLocationPollTimer;
   List<List<double>> _driverCoordinates = const [];
+  List<Map<String, dynamic>> _nearbyDrivers = const [];
 
   int? _trackedRideId;
   String? _currentRideStatus;
@@ -102,6 +177,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     super.initState();
     _pickupFocus.addListener(_handleLocationFieldFocus);
     _destFocus.addListener(_handleLocationFieldFocus);
+    _loadHomeModePreference();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadPaymentMethods();
       _loadSavedPlaces();
@@ -285,7 +361,14 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     } catch (err) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to preview route: $err')),
+          SnackBar(
+            content: Text(
+              userMessage(
+                err,
+                fallback: 'Unable to preview route. Please try again.',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -355,7 +438,14 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     } catch (err) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to open delivery selection: $err')),
+          SnackBar(
+            content: Text(
+              userMessage(
+                err,
+                fallback: 'Unable to open delivery selection. Please try again.',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -581,8 +671,10 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
         return;
       }
       final position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.best,
-        timeLimit: const Duration(seconds: 10),
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 10),
+        ),
       );
       if (!mounted) return;
 
@@ -618,7 +710,14 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     } catch (err) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to fetch location: $err')),
+          SnackBar(
+            content: Text(
+              userMessage(
+                err,
+                fallback: 'Unable to fetch location. Please try again.',
+              ),
+            ),
+          ),
         );
       }
     }
@@ -682,7 +781,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
               ),
               const SizedBox(height: 12),
               if (_loadingSavedPlaces)
-                const Center(child: CircularProgressIndicator())
+                const ShimmerLoader(height: 56, radius: AppTheme.rMd)
               else if (_savedPlacesError != null)
                 Text(
                   _savedPlacesError!,
@@ -768,7 +867,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _savedPlacesError = e.toString();
+        _savedPlacesError = userMessage(e, fallback: 'Unable to load saved places right now.');
         _loadingSavedPlaces = false;
       });
     }
@@ -786,25 +885,41 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
       final api = ApiClient(baseUrl: apiBase, authToken: token);
       final res = await api.get(query);
       final drivers = safeMap(res)['drivers'];
-      coordinates = (drivers as List<dynamic>?)
+      final nearbyList = (drivers as List<dynamic>?)
               ?.map((item) {
                 final driver = safeMap(item);
+                final id = driver['id']?.toString();
                 final location = safeMap(driver['location']);
-                final lng = location['lng'] as num?;
-                final lat = location['lat'] as num?;
+                final lng = (location['lng'] as num?)?.toDouble();
+                final lat = (location['lat'] as num?)?.toDouble();
                 if (lng != null && lat != null) {
-                  return [lng.toDouble(), lat.toDouble()];
+                  return {
+                    'id': id ?? '${lng}_$lat',
+                    'lng': lng,
+                    'lat': lat,
+                  };
                 }
                 return null;
               })
-              .whereType<List<double>>()
+              .whereType<Map<String, dynamic>>()
               .toList() ??
           const [];
+
+      final sliced = nearbyList.take(4).toList();
+      coordinates = sliced.map((d) => [d['lng'] as double, d['lat'] as double]).toList();
+      if (!mounted) return;
+      setState(() {
+        _nearbyDrivers = sliced;
+        _driverCoordinates = coordinates;
+      });
     } catch (_) {
       coordinates = const [];
-    }
-    if (coordinates.length > 4) {
-      coordinates = coordinates.take(4).toList();
+      if (mounted) {
+        setState(() {
+          _nearbyDrivers = const [];
+          _driverCoordinates = const [];
+        });
+      }
     }
     final currentPickup = _pickup;
     if (currentPickup == null ||
@@ -813,10 +928,6 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
         currentPickup[1] != requestPickup[1]) {
       return;
     }
-    if (!mounted) return;
-    setState(() {
-      _driverCoordinates = coordinates;
-    });
     await _updateDriverAnnotations();
     _startDriverLocationPolling();
   }
@@ -836,20 +947,34 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
 
   Future<void> _updateDriverAnnotations() async {
     if (_map == null) return;
-    if (_driverCoordinates.isEmpty) {
+    if (_nearbyDrivers.isEmpty && _driverCoordinates.isEmpty) {
       if (!mounted) return;
       setState(() => _driverMarkers = const <Marker>{});
       return;
     }
     final icon = await _ensureCarMarkerIcon();
-    final markers = _driverCoordinates.map((coord) {
-      return Marker(
-        markerId: MarkerId('${coord[0]},${coord[1]}'),
-        position: LatLng(coord[1], coord[0]),
-        icon: icon,
-        anchor: const Offset(0.5, 0.5),
-      );
-    }).toSet();
+    final markers = _nearbyDrivers.isNotEmpty
+        ? _nearbyDrivers.map((driver) {
+            final id = driver['id'];
+            final lat = driver['lat'] as double;
+            final lng = driver['lng'] as double;
+            return Marker(
+              markerId: MarkerId('nearby_driver_$id'),
+              position: LatLng(lat, lng),
+              icon: icon,
+              anchor: const Offset(0.5, 0.5),
+            );
+          }).toSet()
+        : _driverCoordinates.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final coord = entry.value;
+            return Marker(
+              markerId: MarkerId('nearby_driver_$idx'),
+              position: LatLng(coord[1], coord[0]),
+              icon: icon,
+              anchor: const Offset(0.5, 0.5),
+            );
+          }).toSet();
     if (!mounted) return;
     setState(() => _driverMarkers = markers);
   }
@@ -945,58 +1070,6 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     });
   }
 
-  void _onPinPanUpdate(DragUpdateDetails details) {
-    if (kIsWeb) return;
-    final size = _mapSize;
-    if (size == null) return;
-    final current = _pinScreenCoordinate ??
-        ScreenCoordinate(
-          x: (size.width / 2).round(),
-          y: (size.height / 2).round(),
-        );
-    final nextX = (current.x + details.delta.dx)
-        .clamp(0.0, max(0.0, size.width - _pinIconWidth))
-        .toDouble();
-    final nextY = (current.y + details.delta.dy)
-        .clamp(0.0, max(0.0, size.height - _pinIconHeight))
-        .toDouble();
-    setState(() {
-      _pinScreenCoordinate = ScreenCoordinate(
-        x: nextX.round(),
-        y: nextY.round(),
-      );
-    });
-  }
-
-  Future<void> _onPinPanEnd(DragEndDetails _) async {
-    if (kIsWeb) return;
-    final coordinate = _pinScreenCoordinate;
-    if (coordinate == null) return;
-    await _updateLocationFromPinCoordinate(coordinate);
-  }
-
-  Future<void> _updateLocationFromPinCoordinate(
-    ScreenCoordinate coordinate,
-  ) async {
-    final map = _map;
-    if (map == null) return;
-    try {
-      if (kIsWeb) {
-        final target = _lastCameraTarget;
-        if (target == null) return;
-        await _applyLocationFromMapSelection(target, coordinate);
-        return;
-      }
-      final point = await map.getLatLng(coordinate);
-      await _applyLocationFromMapSelection(point, coordinate);
-    } catch (err) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to resolve pin position: $err')),
-      );
-    }
-  }
-
   Future<void> _applyLocationFromMapSelection(
     LatLng point,
     ScreenCoordinate screenCoordinate, {
@@ -1058,23 +1131,216 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
     final width = MediaQuery.of(context).size.width;
     final isTablet = width >= 760 && width < 1200;
     final isDesktop = width >= 1200;
+    final auth = context.watch<AuthStore>();
+    final firstName = () {
+      final user = auth.user;
+      if (user == null) return 'there';
+      final name = (user['name'] as String?) ?? '';
+      return name.split(' ').first.isEmpty ? 'there' : name.split(' ').first;
+    }();
 
-    return ResponsiveScaffold(
-      fullBleed: true,
-      body: SafeArea(
-        child: Form(
-          key: _formKey,
-          child: isDesktop
-              ? _buildWideLayout(context, panelWidth: 460)
-              : isTablet
-                  ? _buildWideLayout(context, panelWidth: 390)
-                  : _buildMobileLayout(context),
+    // Render current mode view with smooth animated transition
+    final Widget content;
+    if (_homeMode == _HomeMode.marketplace) {
+      content = KeyedSubtree(
+        key: const ValueKey('home_mode_marketplace'),
+        child: Scaffold(
+          backgroundColor: AppTheme.bg,
+          body: Column(
+            children: [
+              // Gradient header (same style as logistics)
+              Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [AppTheme.primaryDark, AppTheme.primary],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _greetingFor(firstName),
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    'What are you shopping for?',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => Navigator.pushNamed(context, '/notifications'),
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.15),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.notifications_none_rounded,
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        // Mode toggle with onDark glassmorphic styling
+                        ModePillToggle(
+                          labels: const ['Logistics', 'Marketplace'],
+                          icons: const [
+                            Icons.local_shipping_rounded,
+                            Icons.storefront_rounded,
+                          ],
+                          selectedIndex: 1,
+                          onDark: true,
+                          onChanged: (i) {
+                            if (i == 0) _setHomeMode(_HomeMode.logistics);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              // Marketplace content
+              const Expanded(
+                child: MarketplaceHubScreen(embeddedMode: true),
+              ),
+            ],
+          ),
         ),
-      ),
+      );
+    } else {
+      content = KeyedSubtree(
+        key: const ValueKey('home_mode_logistics'),
+        child: ResponsiveScaffold(
+          fullBleed: true,
+          body: SafeArea(
+            child: Form(
+              key: _formKey,
+              child: isDesktop
+                  ? _buildWideLayout(context, panelWidth: 460)
+                  : isTablet
+                      ? _buildWideLayout(context, panelWidth: 390)
+                      : _buildMobileLayout(context),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 240),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) {
+        return FadeTransition(opacity: animation, child: child);
+      },
+      child: content,
     );
   }
 
+  String _greetingFor(String name) {
+    final hour = DateTime.now().hour;
+    final greeting = hour < 12
+        ? 'Good morning'
+        : hour < 17
+            ? 'Good afternoon'
+            : 'Good evening';
+    return '$greeting, $name 👋';
+  }
+
   Widget _buildMapSurface() {
+    if (kIsWeb && CoreConfig.googleMapsApiKey.isEmpty) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          return Container(
+            color: const Color(0xFFE8ECE9),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _WebMapGridPainter(),
+                  ),
+                ),
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primary,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppTheme.primary.withValues(alpha: 0.35),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: const Icon(
+                          Icons.navigation_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: AppTheme.shadowSm,
+                        ),
+                        child: Text(
+                          _pickupCtrl.text.isNotEmpty
+                              ? _pickupCtrl.text
+                              : 'Lagos, Nigeria',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.text,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = ui.Size(
@@ -1248,6 +1514,19 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildBrandHeader(),
+              const SizedBox(height: 16),
+              ModePillToggle(
+                labels: const ['Logistics', 'Marketplace'],
+                icons: const [
+                  Icons.local_shipping_rounded,
+                  Icons.storefront_rounded,
+                ],
+                selectedIndex: 0,
+                onDark: true,
+                onChanged: (i) {
+                  if (i == 1) _setHomeMode(_HomeMode.marketplace);
+                },
+              ),
               const SizedBox(height: 16),
               Expanded(
                 child: _buildSearchCard(
@@ -1468,7 +1747,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
       decoration: BoxDecoration(
         color: AppTheme.surface,
         borderRadius: panelMode
-            ? BorderRadius.circular(28)
+            ? BorderRadius.circular(AppTheme.rXl)
             : const BorderRadius.only(
                 bottomLeft: Radius.circular(30),
                 bottomRight: Radius.circular(30),
@@ -1516,6 +1795,20 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (!panelMode) ...[
+                    ModePillToggle(
+                      labels: const ['Logistics', 'Marketplace'],
+                      icons: const [
+                        Icons.local_shipping_rounded,
+                        Icons.storefront_rounded,
+                      ],
+                      selectedIndex: 0,
+                      onChanged: (i) {
+                        if (i == 1) _setHomeMode(_HomeMode.marketplace);
+                      },
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   _buildStageIndicator(),
                   const SizedBox(height: 20),
                   if (showLocationInputs) _buildLocationInputs(context),
@@ -1847,6 +2140,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
             setState(() {
               _pickup = null;
               _driverCoordinates = const [];
+              _nearbyDrivers = const [];
             });
             _stopDriverLocationPolling();
             if (mounted) {
@@ -2320,9 +2614,6 @@ class _StageItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = active
-        ? AppTheme.primary
-        : (done ? AppTheme.secondary : AppTheme.muted);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -2398,7 +2689,7 @@ class _PromoBadge extends StatelessWidget {
           Icon(Icons.stars, color: AppTheme.secondary, size: 14),
           SizedBox(width: 6),
           Text(
-            '15% OFF NEW TRIP',
+            '15% OFF NEW DELIVERY',
             style: TextStyle(
               color: AppTheme.secondary,
               fontWeight: FontWeight.w800,
@@ -2412,13 +2703,54 @@ class _PromoBadge extends StatelessWidget {
   }
 }
 
-// =====================
-// List extension
-// =====================
+class _WebMapGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final linePaint = Paint()
+      ..color = const Color(0xFFD4DDD6)
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
 
-extension<T> on List<T> {
-  T? elementAtOrNull(int index) {
-    if (index < 0 || index >= length) return null;
-    return this[index];
+    final roadPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 6
+      ..style = PaintingStyle.stroke;
+
+    // Background road lines
+    const spacing = 60.0;
+    for (double x = 0; x < size.width + spacing; x += spacing) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), linePaint);
+    }
+    for (double y = 0; y < size.height + spacing; y += spacing) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), linePaint);
+    }
+
+    // Main avenues
+    final path = Path()
+      ..moveTo(0, size.height * 0.4)
+      ..cubicTo(
+        size.width * 0.3,
+        size.height * 0.35,
+        size.width * 0.7,
+        size.height * 0.55,
+        size.width,
+        size.height * 0.5,
+      );
+    canvas.drawPath(path, roadPaint);
+
+    final path2 = Path()
+      ..moveTo(size.width * 0.5, 0)
+      ..cubicTo(
+        size.width * 0.45,
+        size.height * 0.4,
+        size.width * 0.55,
+        size.height * 0.6,
+        size.width * 0.4,
+        size.height,
+      );
+    canvas.drawPath(path2, roadPaint);
   }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

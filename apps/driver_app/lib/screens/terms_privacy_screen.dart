@@ -3,8 +3,8 @@ import 'package:core/ui_primitives.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-class DriverTermsPrivacyScreen extends StatelessWidget {
-  const DriverTermsPrivacyScreen({super.key});
+class RiderTermsPrivacyScreen extends StatelessWidget {
+  const RiderTermsPrivacyScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -26,12 +26,12 @@ class DriverTermsPrivacyScreen extends StatelessWidget {
                 _LegalItem(
                   title: 'Eligibility, onboarding, and account accuracy',
                   body:
-                      'You must provide accurate identity, contact, vehicle, licence, insurance, bank, and safety information during onboarding and keep it current. You are responsible for activity under your account and must not share your login credentials.',
+                      'You must provide accurate identity, contact, vehicle, license, insurance, bank, and safety information during onboarding and keep it current. You are responsible for activity under your account and must not share your login credentials.',
                 ),
                 _LegalItem(
                   title: 'Safe and lawful delivery service',
                   body:
-                      'You must follow traffic laws, wear required safety gear, use a roadworthy vehicle, handle packages responsibly, and avoid accepting or continuing trips where conditions are unsafe or unlawful.',
+                      'You must follow traffic laws, wear required safety gear, use a roadworthy vehicle, handle packages responsibly, and avoid accepting or continuing deliveries where conditions are unsafe or unlawful.',
                 ),
                 _LegalItem(
                   title: 'Availability, job acceptance, and completion',

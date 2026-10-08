@@ -32,6 +32,25 @@ class _ShareSheetScreenState extends State<ShareSheetScreen> {
       );
     }
 
+    if (!details.hasTrip) {
+      return ResponsiveScaffold(
+        backgroundColor: Colors.black.withValues(alpha: 0.45),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: _NoActiveTripCard(
+                  onClose: () => Navigator.maybePop(context),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return ResponsiveScaffold(
       backgroundColor: Colors.black.withValues(alpha: 0.45),
       body: SafeArea(
@@ -54,9 +73,11 @@ class _ShareSheetScreenState extends State<ShareSheetScreen> {
   }
 
   Future<void> _share(ShareTripDetails details) async {
-    await Share.share(
-      details.shareMessage,
-      subject: 'Share Trip Details',
+    await SharePlus.instance.share(
+      ShareParams(
+        text: details.shareMessage,
+        subject: 'Share Trip Details',
+      ),
     );
   }
 
@@ -64,7 +85,74 @@ class _ShareSheetScreenState extends State<ShareSheetScreen> {
     await Clipboard.setData(ClipboardData(text: details.shareMessage));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Trip details copied to clipboard')),
+      const SnackBar(content: Text('Delivery details copied to clipboard')),
+    );
+  }
+}
+
+class _NoActiveTripCard extends StatelessWidget {
+  const _NoActiveTripCard({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(32),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 32,
+            offset: Offset(0, 18),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Share Delivery Details',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                onPressed: onClose,
+                style: IconButton.styleFrom(
+                  backgroundColor: AppTheme.primarySoft,
+                ),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          const Icon(Icons.local_shipping_outlined, size: 48, color: AppTheme.muted),
+          const SizedBox(height: 16),
+          const Text(
+            'No active delivery',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'There\'s nothing to share right now. Once a rider is on the way, you can share live tracking here.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppTheme.muted, height: 1.4),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: onClose,
+              child: const Text('Close'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -187,6 +275,7 @@ class _ShareField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isUrl = value.startsWith('http://') || value.startsWith('https://');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -200,7 +289,11 @@ class _ShareField extends StatelessWidget {
         const SizedBox(height: 6),
         Text(
           value,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          style: TextStyle(
+            fontSize: isUrl ? 13 : 16,
+            fontWeight: FontWeight.w600,
+            color: isUrl ? AppTheme.primary : AppTheme.text,
+          ),
         ),
       ],
     );
@@ -214,6 +307,8 @@ class ShareTripDetails {
     required this.plateNumber,
     required this.tripCode,
     required this.etaLabel,
+    required this.hasTrip,
+    this.liveTrackingUrl = '',
   });
 
   factory ShareTripDetails.fromRouteArgs(dynamic raw) {
@@ -256,15 +351,25 @@ class ShareTripDetails {
         ]) ??
         '—';
 
-    final tripCode = reader.string([
-          'trip_code',
-          'tripCode',
-          'ride_code',
-          'share_code',
-          'confirmation_code',
-          'ride.reference',
-        ]) ??
-        '#0000';
+    final rawTripCode = reader.string([
+      'trip_code',
+      'tripCode',
+      'ride_code',
+      'share_code',
+      'confirmation_code',
+      'ride.reference',
+      'reference',
+      'tracking_code',
+      'trackingCode',
+      'code',
+      'ride_id',
+      'ride.id',
+      'id',
+      'trip_id',
+    ]);
+    final tripCode = (rawTripCode != null && rawTripCode.isNotEmpty)
+        ? (rawTripCode.startsWith('#') ? rawTripCode : '#$rawTripCode')
+        : '#0000';
 
     final etaMinutes =
         reader.number(['eta_minutes', 'etaMinutes', 'eta_min']) ??
@@ -273,6 +378,41 @@ class ShareTripDetails {
         reader.string(['eta', 'eta_text', 'arrival_text', 'ride.eta_text']) ??
             _formatEta(etaMinutes);
 
+    final rawTrackingParam = (rawTripCode != null && rawTripCode.isNotEmpty)
+        ? rawTripCode.replaceAll(RegExp(r'^#'), '')
+        : '';
+    final liveTrackingUrl = reader.string(['live_tracking_url', 'tracking_url']) ??
+        (rawTrackingParam.isNotEmpty
+            ? 'https://caplogdeliveries.com/tracking/?tracking=${Uri.encodeComponent(rawTrackingParam)}'
+            : '');
+
+    final hasTrip = reader.string([
+          'trip_code',
+          'tripCode',
+          'ride_code',
+          'share_code',
+          'confirmation_code',
+          'ride.reference',
+          'reference',
+          'ride_id',
+          'ride.id',
+          'id',
+          'trip_id',
+          'tracking_code',
+          'trackingCode',
+          'code',
+          'ride.trip_code',
+          'ride.ride_code',
+        ]) != null ||
+        reader.number([
+          'ride_id',
+          'ride.id',
+          'id',
+          'trip_id',
+        ]) != null ||
+        (reader.map(['ride']) != null &&
+            (driver != 'Assigned rider' || vehicleCombined.isNotEmpty));
+
     return ShareTripDetails(
       driverName: driver,
       vehicleLabel:
@@ -280,6 +420,8 @@ class ShareTripDetails {
       plateNumber: plate,
       tripCode: tripCode,
       etaLabel: etaString ?? 'Calculating...',
+      hasTrip: hasTrip,
+      liveTrackingUrl: liveTrackingUrl,
     );
   }
 
@@ -288,19 +430,26 @@ class ShareTripDetails {
   final String plateNumber;
   final String tripCode;
   final String etaLabel;
+  final bool hasTrip;
+  final String liveTrackingUrl;
 
   List<MapEntry<String, String>> get fields => [
         MapEntry('Driver', driverName),
         MapEntry('Vehicle', vehicleLabel),
         MapEntry('Plate Number', plateNumber),
-        MapEntry('Trip Code', tripCode),
+        MapEntry('Delivery Code', tripCode),
         MapEntry('ETA', etaLabel),
+        if (liveTrackingUrl.isNotEmpty)
+          MapEntry('Live Tracking', liveTrackingUrl),
       ];
 
   String get shareMessage {
-    final buffer = StringBuffer('Trip Details\n');
+    final buffer = StringBuffer('Caplog Delivery - Live Trip Tracking\n');
     for (final field in fields) {
       buffer.writeln('${field.key}: ${field.value}');
+    }
+    if (liveTrackingUrl.isNotEmpty) {
+      buffer.writeln('Track live: $liveTrackingUrl');
     }
     return buffer.toString().trim();
   }
@@ -320,6 +469,3 @@ class ShareTripDetails {
     return '${values.first} ${values.last}';
   }
 }
-
-
-

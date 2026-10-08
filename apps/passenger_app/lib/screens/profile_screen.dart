@@ -4,12 +4,12 @@ import 'dart:typed_data';
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
@@ -30,6 +30,12 @@ class _PassengerEditProfileScreenState
   final _emailCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _addressCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
+  // A WhatsApp-created account still has a placeholder email and a password sent over chat;
+  // it is secured by choosing a real email and a password of one's own.
+  bool _unclaimed = false;
+  // The password is still the one sent over WhatsApp; false once they reset it themselves.
+  bool _needsPassword = false;
   bool _saving = false;
   bool _uploadingPhoto = false;
   XFile? _avatarFile;
@@ -49,7 +55,10 @@ class _PassengerEditProfileScreenState
     final names = fullName.trim().split(' ');
     _firstNameCtrl.text = names.isNotEmpty ? names.first : '';
     _lastNameCtrl.text = names.length > 1 ? names.sublist(1).join(' ') : '';
-    _emailCtrl.text = (user['email'] ?? '').toString();
+    final email = (user['email'] ?? '').toString();
+    _unclaimed = email.endsWith('@whatsapp.caplogdeliveries.com');
+    _needsPassword = _unclaimed && user['needs_password'] != false;
+    _emailCtrl.text = _unclaimed ? '' : email;
     _phoneCtrl.text = (profile['phone'] ?? '').toString();
     _addressCtrl.text = (profile['home_address'] ?? '').toString();
   }
@@ -61,6 +70,7 @@ class _PassengerEditProfileScreenState
     _emailCtrl.dispose();
     _phoneCtrl.dispose();
     _addressCtrl.dispose();
+    _passwordCtrl.dispose();
     super.dispose();
   }
 
@@ -76,9 +86,15 @@ class _PassengerEditProfileScreenState
       );
       return;
     }
+    bool photoUploadFailed = false;
     try {
       if (_avatarFile != null) {
-        await _submitMultipart(token);
+        try {
+          await _submitMultipart(token);
+        } catch (_) {
+          photoUploadFailed = true;
+          rethrow;
+        }
         await auth.refreshProfile(baseUrl: apiBase);
       } else {
         final api = ApiClient(baseUrl: apiBase, authToken: token);
@@ -88,6 +104,7 @@ class _PassengerEditProfileScreenState
           'email': _emailCtrl.text.trim(),
           'phone': _phoneCtrl.text.trim(),
           'home_address': _addressCtrl.text.trim(),
+          if (_needsPassword) 'password': _passwordCtrl.text,
         });
         if (res is Map && res['user'] is Map) {
           auth.loginWithToken(token, safeMap(res['user']));
@@ -99,12 +116,22 @@ class _PassengerEditProfileScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profile updated')),
       );
-      Navigator.pop(context);
+      // Reached normally (from settings/menu), there's a screen underneath to pop back to. But
+      // the forced post-OTP onboarding flow for WhatsApp-bot accounts clears the nav stack down
+      // to just this screen before pushing it, so there's nothing left to pop to — go home
+      // instead of stranding the user here.
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context);
+      } else {
+        Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+      }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update profile: $err')),
-      );
+      if (!photoUploadFailed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userMessage(err, fallback: 'Unable to update profile right now.'))),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _saving = false);
@@ -120,6 +147,7 @@ class _PassengerEditProfileScreenState
     );
     if (picked == null) return;
     final bytes = await picked.readAsBytes();
+    if (!mounted) return;
     setState(() {
       _avatarFile = picked;
       _avatarBytes = bytes;
@@ -139,6 +167,7 @@ class _PassengerEditProfileScreenState
         'email': _emailCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
         'home_address': _addressCtrl.text.trim(),
+        if (_needsPassword) 'password': _passwordCtrl.text,
       });
       if (_avatarFile != null && _avatarBytes != null) {
         request.files.add(
@@ -160,10 +189,12 @@ class _PassengerEditProfileScreenState
         throw Exception(_extractErrorMessage(body));
       }
     } catch (err) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update photo: $err')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userMessage(err, fallback: 'Unable to update photo right now.'))),
+        );
+      }
+      rethrow;
     } finally {
       if (mounted) setState(() => _uploadingPhoto = false);
     }
@@ -202,11 +233,14 @@ class _PassengerEditProfileScreenState
 
     return ResponsiveScaffold(
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-          children: [
-            const _Header(title: 'Edit Profile'),
-            const SizedBox(height: 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+              children: [
+                const _Header(title: 'Edit Profile'),
+                const SizedBox(height: 24),
             Column(
               children: [
                 GestureDetector(
@@ -252,12 +286,26 @@ class _PassengerEditProfileScreenState
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  _uploadingPhoto ? 'Uploading photo...' : 'Tap to change photo',
+                  _uploadingPhoto
+                      ? 'Uploading photo...'
+                      : 'Tap to change photo',
                   style: const TextStyle(color: AppTheme.muted),
                 ),
               ],
             ),
             const SizedBox(height: 24),
+            if (_unclaimed) ...[
+              SurfaceCard(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  _needsPassword
+                      ? 'Secure your account: add your email and choose your own password. '
+                          'The password we sent on WhatsApp will stop working.'
+                      : 'Secure your account: add your email so you can recover it later.',
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             SurfaceCard(
               padding: const EdgeInsets.all(20),
               child: Form(
@@ -291,6 +339,18 @@ class _PassengerEditProfileScreenState
                         return null;
                       },
                     ),
+                    if (_needsPassword) ...[
+                      const SizedBox(height: 16),
+                      _LabeledField(
+                        label: 'New Password',
+                        controller: _passwordCtrl,
+                        icon: Icons.lock_outline,
+                        obscureText: true,
+                        validator: (value) => (value == null || value.length < 8)
+                            ? 'Use at least 8 characters'
+                            : null,
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     _LabeledField(
                       label: 'Phone Number',
@@ -333,7 +393,9 @@ class _PassengerEditProfileScreenState
           ],
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 
   Future<void> _deleteAccount() async {
@@ -361,10 +423,12 @@ class _PassengerEditProfileScreenState
     );
 
     if (confirm != true) return;
+    if (!mounted) return;
 
+    final auth = context.read<AuthStore>();
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _saving = true);
     try {
-      final auth = context.read<AuthStore>();
       final token = auth.token;
       if (token == null) throw Exception('Session expired');
 
@@ -374,13 +438,14 @@ class _PassengerEditProfileScreenState
       await auth.logout();
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(content: Text('Your account has been deleted.')),
       );
+      Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to delete account: $err')),
+      messenger.showSnackBar(
+        SnackBar(content: Text(userMessage(err, fallback: 'Unable to delete account right now.'))),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -490,12 +555,13 @@ class _Header extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       child: Row(
         children: [
-          IconButton(
-            onPressed: () => Navigator.maybePop(context),
-            icon: const Icon(Icons.arrow_back_ios_new),
-            color: Colors.white,
-          ),
-          const SizedBox(width: 8),
+          if (Navigator.canPop(context))
+            IconButton(
+              onPressed: () => Navigator.maybePop(context),
+              icon: const Icon(Icons.arrow_back_ios_new),
+              color: Colors.white,
+            ),
+          if (Navigator.canPop(context)) const SizedBox(width: 8),
           Text(
             title,
             style: const TextStyle(
@@ -515,6 +581,7 @@ class _LabeledField extends StatelessWidget {
   final TextEditingController controller;
   final IconData icon;
   final TextInputType? keyboardType;
+  final bool obscureText;
   final String? Function(String?)? validator;
 
   const _LabeledField({
@@ -522,6 +589,7 @@ class _LabeledField extends StatelessWidget {
     required this.controller,
     required this.icon,
     this.keyboardType,
+    this.obscureText = false,
     this.validator,
   });
 
@@ -530,6 +598,7 @@ class _LabeledField extends StatelessWidget {
     return TextFormField(
       controller: controller,
       keyboardType: keyboardType,
+      obscureText: obscureText,
       style: const TextStyle(fontSize: 16),
       validator: validator ??
           (value) {
@@ -569,6 +638,3 @@ class _LabeledField extends StatelessWidget {
     );
   }
 }
-
-
-

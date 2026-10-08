@@ -7,6 +7,7 @@ import 'package:core/config.dart';
 import 'package:core/api_client.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/user_message.dart';
 
 class WalletScreen extends StatefulWidget {
   const WalletScreen({super.key});
@@ -33,7 +34,7 @@ class _WalletScreenState extends State<WalletScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load wallet: $e')),
+          SnackBar(content: Text(userMessage(e, fallback: 'Failed to load wallet.'))),
         );
       }
     } finally {
@@ -63,7 +64,8 @@ class _WalletScreenState extends State<WalletScreen> {
               index: 0,
               child: GradientCard(
                 colors: [AppTheme.primary, AppTheme.primaryDark],
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
                 child: Column(
                   children: [
                     const Text(
@@ -136,7 +138,6 @@ class _WalletScreenState extends State<WalletScreen> {
                                 index: 2,
                                 child: _TransactionTile(tx: tx),
                               )),
-                        
                         const SizedBox(height: 32),
                         const Text(
                           'EARNING HISTORY',
@@ -166,12 +167,12 @@ class _WalletScreenState extends State<WalletScreen> {
       backgroundColor: Colors.transparent,
       builder: (context) => _ActionSheet(
         title: 'Top Up Wallet',
-        subtitle: 'Add funds to your driver wallet',
+        subtitle: 'Add funds to your rider wallet',
         controller: _amountController,
         actionLabel: 'Add Funds',
         onAction: (amount) async {
           await context.read<WalletProvider>().topup(amount);
-          if (mounted) Navigator.pop(context);
+          if (context.mounted) Navigator.pop(context);
         },
       ),
     );
@@ -190,8 +191,16 @@ class _WalletScreenState extends State<WalletScreen> {
         actionLabel: 'Withdraw Now',
         isWithdraw: true,
         onAction: (amount) async {
+          if (amount < 5000) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Minimum withdrawal amount is NGN 5,000'),
+              ),
+            );
+            return;
+          }
           await context.read<WalletProvider>().withdraw(amount);
-          if (mounted) Navigator.pop(context);
+          if (context.mounted) Navigator.pop(context);
         },
       ),
     );
@@ -220,7 +229,8 @@ class _WalletActionButton extends StatelessWidget {
         decoration: BoxDecoration(
           color: isOutlined ? Colors.transparent : Colors.white,
           borderRadius: BorderRadius.circular(16),
-          border: isOutlined ? Border.all(color: Colors.white24, width: 2) : null,
+          border:
+              isOutlined ? Border.all(color: Colors.white24, width: 2) : null,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -266,12 +276,16 @@ class _TransactionTile extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: isCredit ? const Color(0xFFE6F4EA) : const Color(0xFFFEE8E7),
+                color: isCredit
+                    ? const Color(0xFFE6F4EA)
+                    : const Color(0xFFFEE8E7),
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 isCredit ? Icons.add_rounded : Icons.remove_rounded,
-                color: isCredit ? const Color(0xFF1E8E3E) : const Color(0xFFD93025),
+                color: isCredit
+                    ? const Color(0xFF1E8E3E)
+                    : const Color(0xFFD93025),
                 size: 24,
               ),
             ),
@@ -281,8 +295,12 @@ class _TransactionTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    isCredit ? 'Wallet Top-up' : 'Withdrawal Request',
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                    (tx.description != null &&
+                            tx.description.toString().isNotEmpty)
+                        ? tx.description.toString()
+                        : (isCredit ? 'Wallet Top-up' : 'Withdrawal Request'),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 15),
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -297,7 +315,9 @@ class _TransactionTile extends StatelessWidget {
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 16,
-                color: isCredit ? const Color(0xFF1E8E3E) : const Color(0xFFD93025),
+                color: isCredit
+                    ? const Color(0xFF1E8E3E)
+                    : const Color(0xFFD93025),
               ),
             ),
           ],
@@ -350,7 +370,8 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 40),
-          child: Text('No earning history yet', style: TextStyle(color: AppTheme.muted)),
+          child: Text('No earning history yet',
+              style: TextStyle(color: AppTheme.muted)),
         ),
       );
     }
@@ -377,7 +398,8 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
                     color: AppTheme.primarySoft,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.delivery_dining_rounded, color: AppTheme.primary, size: 20),
+                  child: const Icon(Icons.delivery_dining_rounded,
+                      color: AppTheme.primary, size: 20),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -385,13 +407,15 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Trip #${trip['id']}',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        'Delivery #${trip['id']}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 14),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         date,
-                        style: const TextStyle(color: AppTheme.muted, fontSize: 11),
+                        style: const TextStyle(
+                            color: AppTheme.muted, fontSize: 11),
                       ),
                     ],
                   ),
@@ -421,11 +445,13 @@ class _EmptyTransactions extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 60),
         child: Column(
           children: [
-            Icon(Icons.history_rounded, size: 64, color: AppTheme.muted.withValues(alpha: 0.2)),
+            Icon(Icons.history_rounded,
+                size: 64, color: AppTheme.muted.withValues(alpha: 0.2)),
             const SizedBox(height: 16),
             const Text(
               'No transactions yet',
-              style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.muted),
+              style:
+                  TextStyle(fontWeight: FontWeight.w700, color: AppTheme.muted),
             ),
           ],
         ),
@@ -458,7 +484,8 @@ class _ActionSheet extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
       ),
-      padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(context).viewInsets.bottom + 32),
+      padding: EdgeInsets.fromLTRB(
+          24, 24, 24, MediaQuery.of(context).viewInsets.bottom + 32),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -467,13 +494,20 @@ class _ActionSheet extends StatelessWidget {
             child: Container(
               width: 40,
               height: 4,
-              decoration: BoxDecoration(color: AppTheme.border, borderRadius: BorderRadius.circular(2)),
+              decoration: BoxDecoration(
+                  color: AppTheme.border,
+                  borderRadius: BorderRadius.circular(2)),
             ),
           ),
           const SizedBox(height: 24),
-          Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: -0.5)),
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.5)),
           const SizedBox(height: 8),
-          Text(subtitle, style: const TextStyle(color: AppTheme.muted, fontSize: 14)),
+          Text(subtitle,
+              style: const TextStyle(color: AppTheme.muted, fontSize: 14)),
           const SizedBox(height: 32),
           TextField(
             controller: controller,
@@ -485,7 +519,9 @@ class _ActionSheet extends StatelessWidget {
               hintText: '0.00',
               filled: true,
               fillColor: AppTheme.surfaceSubtle,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  borderSide: BorderSide.none),
               contentPadding: const EdgeInsets.all(24),
             ),
           ),
@@ -495,6 +531,14 @@ class _ActionSheet extends StatelessWidget {
             child: ElevatedButton(
               onPressed: () {
                 final amount = double.tryParse(controller.text) ?? 0;
+                if (isWithdraw && amount < 5000) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Minimum withdrawal amount is NGN 5,000'),
+                    ),
+                  );
+                  return;
+                }
                 if (amount > 0) onAction(amount);
               },
               child: Text(actionLabel),

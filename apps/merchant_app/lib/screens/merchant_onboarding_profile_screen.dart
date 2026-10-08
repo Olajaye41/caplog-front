@@ -8,6 +8,7 @@ import 'package:core/auth_store.dart';
 import 'package:core/user_message.dart';
 import 'package:core/widgets/address_picker.dart';
 import '../api_config.dart';
+import '../providers/item_schema_provider.dart';
 import '../widgets/business_category_picker.dart';
 
 class MerchantOnboardingProfileScreen extends StatefulWidget {
@@ -75,9 +76,7 @@ class _MerchantOnboardingProfileScreenState
     try {
       final token = context.read<AuthStore>().token;
       final api = ApiClient(baseUrl: apiBase, authToken: token);
-      final response = await api
-          .get('/merchant-categories')
-          .catchError((_) => api.get('/merchants?featured=true'));
+      final response = await api.get('/merchant-categories');
       setState(() {
         _categories = response['categories'] ?? [];
         _fetchingCategories = false;
@@ -108,6 +107,7 @@ class _MerchantOnboardingProfileScreenState
       final api = ApiClient(baseUrl: apiBase, authToken: token);
       await api.post('/merchant/onboarding/profile', {
         'business_name': _nameCtrl.text,
+        'business_category_id': _categoryIds.first,
         'business_category_ids': _categoryIds,
         'address': _addressCtrl.text,
         'phone': _phoneCtrl.text,
@@ -116,6 +116,7 @@ class _MerchantOnboardingProfileScreenState
         'lng': _lng!,
       });
       if (!mounted) return;
+      if (token != null) context.read<ItemSchemaProvider?>()?.fetchSchema(token, forceRefresh: true);
       Navigator.pushNamed(context, '/onboarding/bank');
     } catch (e) {
       ScaffoldMessenger.of(context)

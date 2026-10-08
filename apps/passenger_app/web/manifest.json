@@ -1,12 +1,12 @@
 {
-    "name": "passenger_app",
-    "short_name": "passenger_app",
+    "name": "caplog Deliveries",
+    "short_name": "caplog Deliveries",
     "gcm_sender_id": "103953800507",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#FFFFFF",
     "theme_color": "#FFFFFF",
-    "description": "A new Flutter project.",
+    "description": "caplog Deliveries passenger app.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -16,6 +16,9 @@ pluginManagement {
         google()
         mavenCentral()
         maven(url = uri("$flutterSdkPath/bin/cache/artifacts/engine/android"))
+        maven(url = uri("https://download.shorebird.dev/maven"))
+        maven(url = uri("https://download.shorebird.dev/download.flutter.io"))
+        maven(url = uri("https://download.shorebird.dev/flutter_infra_release"))
         maven(url = uri("https://storage.googleapis.com/download.flutter.io"))
     }
 }
@@ -35,6 +38,9 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven(url = uri("$flutterSdkPath/bin/cache/artifacts/engine/android"))
+        maven(url = uri("https://download.shorebird.dev/maven"))
+        maven(url = uri("https://download.shorebird.dev/download.flutter.io"))
+        maven(url = uri("https://download.shorebird.dev/flutter_infra_release"))
         maven(url = uri("https://storage.googleapis.com/download.flutter.io"))
     }
 }

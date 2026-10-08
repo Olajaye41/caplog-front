@@ -32,14 +32,14 @@ class _S extends State<HistoryScreen> {
             if (s.connectionState == ConnectionState.waiting && items.isEmpty) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (items.isEmpty) return const Center(child: Text('No rides yet'));
+            if (items.isEmpty) return const Center(child: Text('No deliveries yet'));
             return ListView.separated(
                 itemCount: items.length,
                 separatorBuilder: (_, __) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final r = items[i];
                   return ListTile(
-                    title: Text('Ride #${r.id} • ${r.status} • ${r.rideType}'),
+                    title: Text('Delivery #${r.id} • ${r.status} • ${r.rideType}'),
                     subtitle: Text(
                         '${r.pickupAddress ?? r.pickupLat} → ${r.dropoffAddress ?? r.dropoffLat}'),
                     trailing: Text(r.fare != null

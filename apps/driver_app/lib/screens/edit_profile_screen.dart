@@ -4,26 +4,26 @@ import 'dart:typed_data';
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
 
-class DriverEditProfileScreen extends StatefulWidget {
-  const DriverEditProfileScreen({super.key});
+class RiderEditProfileScreen extends StatefulWidget {
+  const RiderEditProfileScreen({super.key});
 
   @override
-  State<DriverEditProfileScreen> createState() =>
-      _DriverEditProfileScreenState();
+  State<RiderEditProfileScreen> createState() =>
+      _RiderEditProfileScreenState();
 }
 
-class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
+class _RiderEditProfileScreenState extends State<RiderEditProfileScreen> {
   final _formKey = GlobalKey<FormState>();
   final _firstNameCtrl = TextEditingController();
   final _lastNameCtrl = TextEditingController();
@@ -46,7 +46,7 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
   void _populateFields() {
     final user = context.read<AuthStore>().user ?? {};
     final profile = safeMap(user['profile']);
-    final driver = safeMap(user['driver']);
+    final rider = safeMap(user['driver']);
     final fullName =
         profile['full_name']?.toString() ?? user['name']?.toString() ?? '';
     final parts = fullName.trim().split(' ');
@@ -55,8 +55,8 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
     _emailCtrl.text = (user['email'] ?? '').toString();
     _phoneCtrl.text = (profile['phone'] ?? '').toString();
     _addressCtrl.text = (profile['home_address'] ?? '').toString();
-    _licenseCtrl.text = (driver['license_number'] ?? '').toString();
-    final expiry = driver['license_expiry']?.toString();
+    _licenseCtrl.text = (rider['license_number'] ?? '').toString();
+    final expiry = rider['license_expiry']?.toString();
     if (expiry != null && expiry.isNotEmpty) {
       _licenseExpiry = DateTime.tryParse(expiry);
     }
@@ -125,7 +125,14 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update profile: $err')),
+        SnackBar(
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to update profile. Please try again.',
+            ),
+          ),
+        ),
       );
     } finally {
       if (mounted) {
@@ -209,8 +216,10 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
     final auth = context.watch<AuthStore>();
     final user = auth.user ?? {};
     final profile = safeMap(user['profile']);
-    final driver = safeMap(user['driver']);
-    final fullName = profile['full_name']?.toString() ?? user['name']?.toString() ?? 'Driver';
+    final rider = safeMap(user['driver']);
+    final fullName = profile['full_name']?.toString() ??
+        user['name']?.toString() ??
+        'Rider';
     final avatarUrl = _resolveAvatarUrl({...user, ...profile});
     final ImageProvider? avatarImage;
     if (_avatarBytes != null) {
@@ -221,14 +230,14 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
       avatarImage = null;
     }
 
-    final rating = (driver['rating'] is num)
-        ? (driver['rating'] as num).toStringAsFixed(1)
+    final rating = (rider['rating'] is num)
+        ? (rider['rating'] as num).toStringAsFixed(1)
         : '5.0';
-    final trips = driver['trips_count']?.toString() ?? '0';
+    final trips = rider['trips_count']?.toString() ?? '0';
     final backgroundStatus =
-        (driver['background_check_status'] ?? 'Verified').toString();
+        (rider['background_check_status'] ?? 'Verified').toString();
     final insuranceStatus =
-        (driver['insurance_status'] ?? 'Pending Review').toString();
+        (rider['insurance_status'] ?? 'Pending Review').toString();
 
     return ResponsiveScaffold(
       body: Column(
@@ -250,23 +259,42 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
                         children: [
                           CircleAvatar(
                             radius: 40,
-                            backgroundColor: AppTheme.primary.withValues(alpha: 0.1),
+                            backgroundColor:
+                                AppTheme.primary.withValues(alpha: 0.1),
                             backgroundImage: avatarImage,
                             child: avatarImage == null
                                 ? Text(
-                                    profile['full_name']?.toString().isNotEmpty == true
-                                        ? profile['full_name'].toString().characters.first.toUpperCase()
+                                    profile['full_name']
+                                                ?.toString()
+                                                .isNotEmpty ==
+                                            true
+                                        ? profile['full_name']
+                                            .toString()
+                                            .characters
+                                            .first
+                                            .toUpperCase()
                                         : 'D',
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 28, color: AppTheme.primary),
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 28,
+                                        color: AppTheme.primary),
                                   )
                                 : null,
                           ),
                           if (_uploadingAvatar)
-                            const Positioned.fill(child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+                            const Positioned.fill(
+                                child: Center(
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2))),
                           Container(
-                            decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, border: Border.all(color: AppTheme.border, width: 2)),
+                            decoration: BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: AppTheme.border, width: 2)),
                             padding: const EdgeInsets.all(4),
-                            child: const Icon(Icons.camera_alt_rounded, size: 14, color: AppTheme.primary),
+                            child: const Icon(Icons.camera_alt_rounded,
+                                size: 14, color: AppTheme.primary),
                           ),
                         ],
                       ),
@@ -276,9 +304,15 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(fullName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+                          Text(fullName,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800, fontSize: 18)),
                           const SizedBox(height: 4),
-                          Text('Rating $rating • $trips trips', style: const TextStyle(color: AppTheme.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+                          Text('Rating $rating • $trips deliveries',
+                              style: const TextStyle(
+                                  color: AppTheme.muted,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600)),
                         ],
                       ),
                     ),
@@ -292,176 +326,180 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
               top: false,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
-              children: [
-                SurfaceCard(
-                  padding: const EdgeInsets.all(24),
-                  child: Form(
-                    key: _formKey,
+                children: [
+                  SurfaceCard(
+                    padding: const EdgeInsets.all(24),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        children: [
+                          _LabeledField(
+                            label: 'First Name',
+                            controller: _firstNameCtrl,
+                            icon: Icons.person_outline,
+                          ),
+                          const SizedBox(height: 16),
+                          _LabeledField(
+                            label: 'Last Name',
+                            controller: _lastNameCtrl,
+                            icon: Icons.person_outline,
+                          ),
+                          const SizedBox(height: 16),
+                          _LabeledField(
+                            label: 'Email Address',
+                            controller: _emailCtrl,
+                            icon: Icons.mail_outline,
+                            keyboardType: TextInputType.emailAddress,
+                            validator: (value) {
+                              if (value == null || value.trim().isEmpty) {
+                                return 'Enter your email';
+                              }
+                              if (!value.contains('@')) {
+                                return 'Enter a valid email';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 16),
+                          _LabeledField(
+                            label: 'Phone Number',
+                            controller: _phoneCtrl,
+                            icon: Icons.call_outlined,
+                            keyboardType: TextInputType.phone,
+                          ),
+                          const SizedBox(height: 16),
+                          _LabeledField(
+                            label: 'Home Address',
+                            controller: _addressCtrl,
+                            icon: Icons.location_on_outlined,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SurfaceCard(
+                    padding: const EdgeInsets.all(24),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _LabeledField(
-                          label: 'First Name',
-                          controller: _firstNameCtrl,
-                          icon: Icons.person_outline,
+                        const Text(
+                          'Rider License',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 16,
+                          ),
                         ),
                         const SizedBox(height: 16),
                         _LabeledField(
-                          label: 'Last Name',
-                          controller: _lastNameCtrl,
-                          icon: Icons.person_outline,
+                          label: 'License Number',
+                          controller: _licenseCtrl,
+                          icon: Icons.badge_outlined,
+                          requiredField: false,
                         ),
                         const SizedBox(height: 16),
-                        _LabeledField(
-                          label: 'Email Address',
-                          controller: _emailCtrl,
-                          icon: Icons.mail_outline,
-                          keyboardType: TextInputType.emailAddress,
-                          validator: (value) {
-                            if (value == null || value.trim().isEmpty) {
-                              return 'Enter your email';
-                            }
-                            if (!value.contains('@')) return 'Enter a valid email';
-                            return null;
-                          },
+                        GestureDetector(
+                          onTap: _pickExpiryDate,
+                          child: AbsorbPointer(
+                            child: TextFormField(
+                              style: const TextStyle(fontSize: 16),
+                              decoration: InputDecoration(
+                                labelText: 'Expiry Date',
+                                prefixIcon: const Icon(Icons.event),
+                                filled: true,
+                                fillColor: AppTheme.bg,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                  borderSide: BorderSide.none,
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                  borderSide: BorderSide.none,
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                  borderSide: const BorderSide(
+                                    color: AppTheme.primary,
+                                    width: 2,
+                                  ),
+                                ),
+                                errorBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                  borderSide: const BorderSide(
+                                    color: AppTheme.error,
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                              controller: TextEditingController(
+                                text: _licenseExpiry == null
+                                    ? ''
+                                    : DateFormat('MMM d, yyyy')
+                                        .format(_licenseExpiry!),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Document Status',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        _StatusRow(
+                          label: 'Rider License',
+                          value: _licenseCtrl.text.isNotEmpty
+                              ? 'Verified'
+                              : 'Pending',
+                        ),
+                        _StatusRow(
+                          label: 'Background Check',
+                          value: backgroundStatus,
+                        ),
+                        _StatusRow(
+                          label: 'Insurance',
+                          value: insuranceStatus,
                         ),
                         const SizedBox(height: 16),
-                        _LabeledField(
-                          label: 'Phone Number',
-                          controller: _phoneCtrl,
-                          icon: Icons.call_outlined,
-                          keyboardType: TextInputType.phone,
-                        ),
-                        const SizedBox(height: 16),
-                        _LabeledField(
-                          label: 'Home Address',
-                          controller: _addressCtrl,
-                          icon: Icons.location_on_outlined,
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Upload coming soon')),
+                          ),
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          label: const Text('Upload License Photo'),
                         ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 24),
-                SurfaceCard(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Driver License',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 16,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      _LabeledField(
-                        label: 'License Number',
-                        controller: _licenseCtrl,
-                        icon: Icons.badge_outlined,
-                        requiredField: false,
-                      ),
-                      const SizedBox(height: 16),
-                      GestureDetector(
-                        onTap: _pickExpiryDate,
-                        child: AbsorbPointer(
-                          child: TextFormField(
-                            style: const TextStyle(fontSize: 16),
-                            decoration: InputDecoration(
-                              labelText: 'Expiry Date',
-                              prefixIcon: const Icon(Icons.event),
-                              filled: true,
-                              fillColor: AppTheme.bg,
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                                borderSide: BorderSide.none,
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                                borderSide: BorderSide.none,
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                                borderSide: const BorderSide(
-                                  color: AppTheme.primary,
-                                  width: 2,
-                                ),
-                              ),
-                              errorBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                                borderSide: const BorderSide(
-                                  color: AppTheme.error,
-                                  width: 1,
-                                ),
-                              ),
+                  const SizedBox(height: 24),
+                  ElevatedButton(
+                    onPressed: _saving ? null : _save,
+                    child: _saving
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor: AlwaysStoppedAnimation(Colors.white),
                             ),
-                            controller: TextEditingController(
-                              text: _licenseExpiry == null
-                                  ? ''
-                                  : DateFormat('MMM d, yyyy')
-                                      .format(_licenseExpiry!),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      const Text(
-                        'Document Status',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 16,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _StatusRow(
-                        label: 'Driver License',
-                        value:
-                            _licenseCtrl.text.isNotEmpty ? 'Verified' : 'Pending',
-                      ),
-                      _StatusRow(
-                        label: 'Background Check',
-                        value: backgroundStatus,
-                      ),
-                      _StatusRow(
-                        label: 'Insurance',
-                        value: insuranceStatus,
-                      ),
-                      const SizedBox(height: 16),
-                      OutlinedButton.icon(
-                        onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Upload coming soon')),
-                        ),
-                        icon: const Icon(Icons.cloud_upload_outlined),
-                        label: const Text('Upload License Photo'),
-                      ),
-                    ],
+                          )
+                        : const Text('Save Changes'),
                   ),
-                ),
-                const SizedBox(height: 24),
-                ElevatedButton(
-                  onPressed: _saving ? null : _save,
-                  child: _saving
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor: AlwaysStoppedAnimation(Colors.white),
-                          ),
-                        )
-                      : const Text('Save Changes'),
-                ),
-                const SizedBox(height: 16),
-                TextButton(
-                  onPressed: _saving ? null : _deleteAccount,
-                  child: const Text(
-                    'Deactivate Driver Account',
-                    style: TextStyle(color: Colors.redAccent),
+                  const SizedBox(height: 16),
+                  TextButton(
+                    onPressed: _saving ? null : _deleteAccount,
+                    child: const Text(
+                      'Deactivate Rider Account',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
           ),
         ],
       ),
@@ -474,7 +512,7 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Account?'),
         content: const Text(
-          'This action is permanent and will erase all your personal data, driving records, trip history, and wallet information from our servers.',
+          'This action is permanent and will erase all your personal data, driving records, delivery history, and wallet information from our servers.',
         ),
         actions: [
           TextButton(
@@ -493,10 +531,12 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
     );
 
     if (confirm != true) return;
+    if (!mounted) return;
 
+    final auth = context.read<AuthStore>();
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _saving = true);
     try {
-      final auth = context.read<AuthStore>();
       final token = auth.token;
       if (token == null) throw Exception('Session expired');
 
@@ -506,13 +546,20 @@ class _DriverEditProfileScreenState extends State<DriverEditProfileScreen> {
       await auth.logout();
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(content: Text('Your account has been deleted.')),
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to delete account: $err')),
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to delete account. Please try again.',
+            ),
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _saving = false);

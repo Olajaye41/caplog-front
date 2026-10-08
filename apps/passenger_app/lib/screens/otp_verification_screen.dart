@@ -5,6 +5,7 @@ import 'package:core/auth_store.dart';
 import 'package:core/config.dart';
 import 'package:core/logging/flutter_logger.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -15,6 +16,13 @@ import 'package:provider/provider.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+
+String? _firebaseVapidKey() {
+  const fromDartDefine = String.fromEnvironment('FIREBASE_VAPID_KEY');
+  if (fromDartDefine.isNotEmpty) return fromDartDefine;
+  final fromDotenv = dotenv.env['FIREBASE_VAPID_KEY']?.trim();
+  return fromDotenv == null || fromDotenv.isEmpty ? null : fromDotenv;
+}
 
 class PassengerOtpVerificationScreen extends StatefulWidget {
   const PassengerOtpVerificationScreen({super.key});
@@ -31,6 +39,8 @@ class _PassengerOtpVerificationScreenState
   final _otpCtrl = TextEditingController();
   bool _verifying = false;
   bool _resending = false;
+  int _resendCountdown = 0;
+  Timer? _countdownTimer;
   String? _error;
   String _phone = '';
   String? _name;
@@ -45,6 +55,7 @@ class _PassengerOtpVerificationScreenState
   @override
   void initState() {
     super.initState();
+    _startCountdown();
     _animationController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 800),
@@ -76,10 +87,33 @@ class _PassengerOtpVerificationScreenState
 
   @override
   void dispose() {
+    _countdownTimer?.cancel();
     _animationController.dispose();
     _tokenRefreshSub?.cancel();
     _otpCtrl.dispose();
     super.dispose();
+  }
+
+  void _startCountdown() {
+    if (mounted) {
+      setState(() => _resendCountdown = 60);
+    } else {
+      _resendCountdown = 60;
+    }
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        if (_resendCountdown > 0) {
+          _resendCountdown--;
+        } else {
+          timer.cancel();
+        }
+      });
+    });
   }
 
   Future<void> _verify() async {
@@ -104,29 +138,38 @@ class _PassengerOtpVerificationScreenState
       final res = await api.post('/passenger/otp/verify', payload);
 
       if (!mounted) return;
-      if (res is Map && res['token'] is String && res['user'] is Map) {
-        final userPayload = safeMap(res['user']);
-        await auth.loginWithToken(
-          res['token'] as String,
-          userPayload,
-        );
-        if (await _messagingSupported()) {
-          try {
-            await _registerFcmToken(auth);
-            _tokenRefreshSub ??=
-                FirebaseMessaging.instance.onTokenRefresh.listen(
-              (token) => _registerFcmToken(auth, overrideToken: token),
-            );
-          } catch (e) {
-            debugPrint('FCM token registration failed (non-fatal): $e');
-          }
+      if (res is! Map || res['token'] is! String || res['user'] is! Map) {
+        throw ApiException('Invalid verification response from server');
+      }
+
+      final userPayload = safeMap(res['user']);
+      await auth.loginWithToken(
+        res['token'] as String,
+        userPayload,
+      );
+      if (await _messagingSupported()) {
+        try {
+          await _registerFcmToken(auth);
+          _tokenRefreshSub ??=
+              FirebaseMessaging.instance.onTokenRefresh.listen(
+            (token) => _registerFcmToken(auth, overrideToken: token),
+          );
+        } catch (e) {
+          debugPrint('FCM token registration failed (non-fatal): $e');
         }
       }
       if (!mounted) return;
-      Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+      // Accounts created through the WhatsApp bot still have a placeholder email and a
+      // password sent over chat: force them to secure it before reaching /home.
+      if (res['needs_email_update'] == true) {
+        Navigator.pushNamedAndRemoveUntil(
+            context, '/edit-profile', (route) => false);
+      } else {
+        Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+      }
     } catch (e, stack) {
       if (!mounted) return;
-      final errorMessage = e is ApiException ? e.message : e.toString();
+      final errorMessage = userMessage(e);
       await FlutterLogger.logError(
         'Passenger OTP verification failed',
         details: {
@@ -151,7 +194,7 @@ class _PassengerOtpVerificationScreenState
   }
 
   Future<void> _resend(String channel) async {
-    if (_resending || _phone.isEmpty) return;
+    if (_resending || _resendCountdown > 0 || _phone.isEmpty) return;
 
     setState(() {
       _resending = true;
@@ -165,12 +208,24 @@ class _PassengerOtpVerificationScreenState
         'channel': channel,
       });
       if (!mounted) return;
+      _startCountdown();
       setState(() {
         _channel = channel;
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Verification code sent via ${channel == 'whatsapp' ? 'WhatsApp' : 'SMS'}!',
+          ),
+          backgroundColor: channel == 'whatsapp'
+              ? const Color(0xFF075E54)
+              : AppTheme.primary,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     } catch (e, stack) {
       if (!mounted) return;
-      final errorMessage = e is ApiException ? e.message : e.toString();
+      final errorMessage = userMessage(e);
       await FlutterLogger.logError(
         'Passenger OTP resend failed',
         details: {
@@ -192,8 +247,8 @@ class _PassengerOtpVerificationScreenState
     }
   }
 
-
-  Future<void> _registerFcmToken(AuthStore auth, {String? overrideToken}) async {
+  Future<void> _registerFcmToken(AuthStore auth,
+      {String? overrideToken}) async {
     final token = auth.token;
     final fcmToken = overrideToken ?? await _getFcmToken();
     if (token == null || fcmToken == null) return;
@@ -219,8 +274,7 @@ class _PassengerOtpVerificationScreenState
   Future<String?> _getFcmToken() async {
     if (!await _messagingSupported()) return null;
     if (kIsWeb) {
-      final vapidKey = dotenv.env['FIREBASE_VAPID_KEY'];
-      debugPrint('DEBUG FCM WEB: vapidKey = $vapidKey');
+      final vapidKey = _firebaseVapidKey();
       return FirebaseMessaging.instance.getToken(vapidKey: vapidKey);
     }
     return FirebaseMessaging.instance.getToken();
@@ -235,7 +289,6 @@ class _PassengerOtpVerificationScreenState
       TargetPlatform.windows => 'windows',
       TargetPlatform.linux => 'linux',
       TargetPlatform.fuchsia => 'fuchsia',
-      _ => 'unknown',
     };
   }
 
@@ -250,100 +303,16 @@ class _PassengerOtpVerificationScreenState
   @override
   Widget build(BuildContext context) {
     return ResponsiveScaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFE8F6EC),
-              Colors.white,
-              Color(0xFFF3FBDD),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: FadeTransition(
-            opacity: _fadeAnimation,
-            child: SlideTransition(
-              position: _slideAnimation,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SizedBox(height: 20),
-                    // Back Button
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: IconButton(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.arrow_back),
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          padding: const EdgeInsets.all(12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    // 3D Delivery Image
-                    Center(
-                      child: Image.network(
-                        'https://cdn3d.iconscout.com/3d/premium/thumb/delivery-bike-3d-icon-download-in-png-blend-fbx-gltf-file-formats--scooter-fast-shipping-logistics-pack-transportation-icons-7235504.png',
-                        width: 180,
-                        height: 180,
-                        fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) {
-                          // Fallback to icon if image fails to load
-                          return Container(
-                            width: 120,
-                            height: 120,
-                            decoration: BoxDecoration(
-                              color: AppTheme.primary.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: const Icon(
-                              Icons.delivery_dining,
-                              size: 60,
-                              color: AppTheme.primary,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      'Enter verification code',
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.text,
-                          ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      "We sent a 6-digit code to $_phone via SMS",
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            color: AppTheme.muted,
-                          ),
-                    ),
-                    const SizedBox(height: 48),
-                    // Form Card
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.05),
-                            blurRadius: 20,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
-                      ),
-                      child: Form(
+      fullBleed: true,
+      body: AuthHeroScaffold(
+        fadeAnimation: _fadeAnimation,
+        slideAnimation: _slideAnimation,
+        onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
+        heroTitle: 'Verify your\nnumber',
+        heroSubtitle: _phone.isEmpty
+            ? "We sent a 6-digit code via ${_channel == 'whatsapp' ? 'WhatsApp' : 'SMS'}."
+            : "We sent a 6-digit code to $_phone via ${_channel == 'whatsapp' ? 'WhatsApp' : 'SMS'}.",
+        formCard: Form(
                         key: _formKey,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -362,7 +331,8 @@ class _PassengerOtpVerificationScreenState
                               decoration: InputDecoration(
                                 labelText: 'Verification code',
                                 hintText: '000000',
-                                prefixIcon: const Icon(Icons.verified_user_outlined),
+                                prefixIcon:
+                                    const Icon(Icons.verified_user_outlined),
                                 filled: true,
                                 fillColor: AppTheme.bg,
                                 border: OutlineInputBorder(
@@ -393,8 +363,8 @@ class _PassengerOtpVerificationScreenState
                                 if (value == null || value.trim().isEmpty) {
                                   return 'Enter the code you received';
                                 }
-                                if (value.trim().length < 4) {
-                                  return 'Code looks too short';
+                                if (value.trim().length != 6) {
+                                  return 'Enter the complete 6-digit code';
                                 }
                                 return null;
                               },
@@ -432,29 +402,70 @@ class _PassengerOtpVerificationScreenState
                               ),
                             ),
                             const SizedBox(height: 16),
-                            // Resend Button
+                            // Resend Buttons
                             Center(
-                              child: TextButton(
-                                onPressed: _resending
-                                    ? null
-                                    : () => _resend('sms'),
-                                child: _resending
-                                    ? const SizedBox(
-                                        height: 16,
-                                        width: 16,
+                              child: _resending
+                                  ? const Padding(
+                                      padding: EdgeInsets.symmetric(vertical: 8),
+                                      child: SizedBox(
+                                        height: 20,
+                                        width: 20,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2,
                                           color: AppTheme.primary,
                                         ),
-                                      )
-                                    : const Text(
-                                        'Resend code',
-                                        style: TextStyle(
-                                          color: AppTheme.primary,
-                                          fontWeight: FontWeight.w600,
-                                        ),
                                       ),
-                              ),
+                                    )
+                                  : _resendCountdown > 0
+                                      ? Text(
+                                          'Resend code in $_resendCountdown seconds',
+                                          style: const TextStyle(
+                                            color: AppTheme.muted,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        )
+                                      : Wrap(
+                                          alignment: WrapAlignment.center,
+                                          spacing: 12,
+                                          runSpacing: 6,
+                                          children: [
+                                            TextButton.icon(
+                                              onPressed: () => _resend('whatsapp'),
+                                              icon: const Icon(
+                                                Icons.chat_bubble_outline,
+                                                size: 16,
+                                                color: Color(0xFF25D366),
+                                              ),
+                                              label: Text(
+                                                _channel == 'whatsapp'
+                                                    ? 'Resend via WhatsApp'
+                                                    : 'Send via WhatsApp',
+                                                style: const TextStyle(
+                                                  color: Color(0xFF075E54),
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton.icon(
+                                              onPressed: () => _resend('sms'),
+                                              icon: const Icon(
+                                                Icons.sms_outlined,
+                                                size: 16,
+                                                color: AppTheme.primary,
+                                              ),
+                                              label: Text(
+                                                _channel == 'sms'
+                                                    ? 'Resend via SMS'
+                                                    : 'Send via SMS',
+                                                style: const TextStyle(
+                                                  color: AppTheme.primary,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                             ),
                             if (_error != null) ...[
                               const SizedBox(height: 16),
@@ -488,13 +499,6 @@ class _PassengerOtpVerificationScreenState
                           ],
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:core/auth_store.dart';
 import 'package:core/api_service.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -47,7 +48,7 @@ class _MotorcycleSafetyOnboardingScreenState
       Navigator.of(context).pushReplacementNamed('/onboarding/review');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = userMessage(e));
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -91,7 +92,7 @@ class _MotorcycleSafetyOnboardingScreenState
                       _SafetyItem(
                         title: 'Always wear a helmet',
                         body:
-                            'You must wear a certified helmet on every trip, from the moment you move the bike until you park.',
+                            'You must wear a certified helmet on every delivery, from the moment you move the bike until you park.',
                       ),
                       SizedBox(height: 12),
                       _SafetyItem(

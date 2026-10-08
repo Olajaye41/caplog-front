@@ -1,16 +1,23 @@
-import 'package:core/auth_repository.dart';
 import 'package:core/app_update/app_update_prompt.dart';
+import 'package:core/app_update/app_update_service.dart';
+import 'package:core/auth_store.dart';
+import 'package:core/config.dart';
 import 'package:flutter/material.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:provider/provider.dart';
 
-class DriverSplashScreen extends StatefulWidget {
-  const DriverSplashScreen({super.key});
+class RiderSplashScreen extends StatefulWidget {
+  final AppUpdateService? appUpdateService;
+  const RiderSplashScreen({
+    super.key,
+    this.appUpdateService,
+  });
 
   @override
-  State<DriverSplashScreen> createState() => _DriverSplashScreenState();
+  State<RiderSplashScreen> createState() => _RiderSplashScreenState();
 }
 
-class _DriverSplashScreenState extends State<DriverSplashScreen>
+class _RiderSplashScreenState extends State<RiderSplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _scale;
@@ -28,23 +35,50 @@ class _DriverSplashScreenState extends State<DriverSplashScreen>
       CurvedAnimation(parent: _controller, curve: Curves.easeIn),
     );
     _controller.forward();
-    Future<void>.delayed(const Duration(milliseconds: 1400), _goNext);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _checkAuthAndNavigate();
+      }
+    });
   }
 
-  Future<void> _goNext() async {
+  Future<void> _checkAuthAndNavigate() async {
+    final startedAt = DateTime.now();
+    final auth = context.read<AuthStore>();
+
+    if (auth.isLoggedIn) {
+      try {
+        await auth
+            .refreshProfile(baseUrl: CoreConfig.apiBase)
+            .timeout(const Duration(seconds: 4));
+      } catch (error) {
+        debugPrint('Rider session validation: $error');
+      }
+    }
+
     if (!mounted) return;
+
+    final elapsed = DateTime.now().difference(startedAt);
+    const minimumSplashDuration = Duration(milliseconds: 1400);
+    if (elapsed < minimumSplashDuration) {
+      await Future.delayed(minimumSplashDuration - elapsed);
+    }
+
+    if (!mounted) return;
+
     var canContinue = true;
     try {
       canContinue = await AppUpdatePrompt.maybeShow(
         context,
         appKey: 'driver',
+        service: widget.appUpdateService,
       );
     } catch (error) {
-      debugPrint('Driver splash update check failed: $error');
+      debugPrint('Rider splash update check failed: $error');
     }
     if (!mounted || !canContinue) return;
-    final next =
-        AuthRepository.instance.token != null ? '/dashboard' : '/login';
+    AppUpdatePrompt.triggerOtaCheck(context);
+    final next = auth.isLoggedIn ? '/dashboard' : '/login';
     Navigator.of(context).pushReplacementNamed(next);
   }
 

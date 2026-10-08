@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
+import 'package:core/user_message.dart';
 import 'package:core/config.dart';
 import 'package:core/map/route_layer.dart';
 import 'package:core/services/directions_service.dart';
@@ -24,32 +25,32 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
+import '../widgets/rate_customer_sheet.dart';
 
 // ─────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────
 const double _kNavZoom = 18.0;
 const double _kNavTilt = 55.0;
-const double _kRerouteTriggerMeters = 80.0; // off-route detection threshold
-const Duration _kRerouteMinInterval = Duration(seconds: 30);
-const _kAutoRecenterDelay = Duration(seconds: 6); // Auto-recenter after 6s of user map interaction
+const _kAutoRecenterDelay =
+    Duration(seconds: 6); // Auto-recenter after 6s of user map interaction
 const List<double> _kFallbackPickup = [3.4219, 6.4281];
 const List<double> _kFallbackDrop = [3.4723, 6.44];
 
 // ─────────────────────────────────────────────────────────────
 // Widget
 // ─────────────────────────────────────────────────────────────
-class DriverNavigationScreen extends StatefulWidget {
-  const DriverNavigationScreen({super.key});
+class RiderNavigationScreen extends StatefulWidget {
+  const RiderNavigationScreen({super.key});
 
   @override
-  State<DriverNavigationScreen> createState() => _NavState();
+  State<RiderNavigationScreen> createState() => _NavState();
 }
 
 // ─────────────────────────────────────────────────────────────
 // State
 // ─────────────────────────────────────────────────────────────
-class _NavState extends State<DriverNavigationScreen>
+class _NavState extends State<RiderNavigationScreen>
     with TickerProviderStateMixin {
   // ── Map controller ──────────────────────────────────────────
   GoogleMapController? _mapCtrl;
@@ -59,7 +60,7 @@ class _NavState extends State<DriverNavigationScreen>
   // ── Route / directions ──────────────────────────────────────
   Set<Polyline> _polylines = const {};
   Set<Marker> _markers = const {};
-  Marker? _driverMarker;
+  Marker? _riderMarker;
   List<DirectionsStep> _steps = const [];
   int _stepIdx = 0;
   String? _currentManeuver;
@@ -79,8 +80,8 @@ class _NavState extends State<DriverNavigationScreen>
   double _routeProgress = 0;
 
   // ── Navigation instruction ───────────────────────────────────
-  String? _navInstruction;   // null = no active nav yet
-  String? _navDistance;      // "in 300 m"
+  String? _navInstruction; // null = no active nav yet
+  String? _navDistance; // "in 300 m"
   bool _tripEnded = false;
 
   // ── Camera / heading ─────────────────────────────────────────
@@ -91,7 +92,6 @@ class _NavState extends State<DriverNavigationScreen>
   // ── GPS stream ───────────────────────────────────────────────
   StreamSubscription<geolocator.Position>? _posSub;
   geolocator.Position? _latestPos;
-  List<double>? _lastRouteOrigin;
   List<double>? _lastRouteDest;
   DateTime? _lastRouteFetchAt;
   bool _fetchingRoute = false;
@@ -103,20 +103,27 @@ class _NavState extends State<DriverNavigationScreen>
   Poller<Map<String, dynamic>>? _poller;
   bool _loadingRide = false;
   bool _actionLoading = false;
+  bool _cancellingAssignment = false;
   String? _activeCallId;
   bool _paymentModalShown = false;
   String? _fetchError;
+  bool _hasSkippedRating = false;
 
   // ── TTS ──────────────────────────────────────────────────────
   final FlutterTts _tts = FlutterTts();
   String? _lastSpoken;
   DateTime? _lastSpokenAt;
-  bool _isMoving = false;           // only speak when driver is in motion
-  double _movedSinceLastFetch = 0;  // meters moved since last route fetch
-  double _minDistFromRoute = 0;     // driver's distance from the nearest route point (metres)
-  Timer? _recenterTimer;            // auto-recenters camera after user pans map
-  final Set<String> _spokenMilestones = {}; // tracks which distance alerts fired for current step
-  static const List<double> _kMilestones = [500, 200, 50]; // pre-turn announcement distances (m), descending
+  bool _isMoving = false; // only speak when rider is in motion
+  double _minDistFromRoute =
+      0; // rider's distance from the nearest route point (metres)
+  Timer? _recenterTimer; // auto-recenters camera after user pans map
+  final Set<String> _spokenMilestones =
+      {}; // tracks which distance alerts fired for current step
+  static const List<double> _kMilestones = [
+    500,
+    200,
+    50
+  ]; // pre-turn announcement distances (m), descending
 
   // ── Animation ────────────────────────────────────────────────
   late AnimationController _cardAnimCtrl;
@@ -136,7 +143,8 @@ class _NavState extends State<DriverNavigationScreen>
     _cardSlide = Tween<Offset>(
       begin: const Offset(0, -1.3),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _cardAnimCtrl, curve: Curves.easeOutBack));
+    ).animate(
+        CurvedAnimation(parent: _cardAnimCtrl, curve: Curves.easeOutBack));
     _cardFade = CurvedAnimation(parent: _cardAnimCtrl, curve: Curves.easeIn);
     _initTts();
   }
@@ -198,11 +206,17 @@ class _NavState extends State<DriverNavigationScreen>
   Future<void> _fetchActiveRide() async {
     final token = context.read<AuthStore>().token;
     if (token == null) return;
-    if (mounted) setState(() { _loadingRide = true; _fetchError = null; });
+    if (mounted) {
+      setState(() {
+        _loadingRide = true;
+        _fetchError = null;
+      });
+    }
     final api = ApiClient(baseUrl: apiBase, authToken: token);
     try {
       final res = await api.get('/driver/trips');
-      final rides = res is Map && res['rides'] is List ? res['rides'] as List : [];
+      final rides =
+          res is Map && res['rides'] is List ? res['rides'] as List : [];
       Map<String, dynamic>? chosen;
       for (final item in rides) {
         if (item is Map) {
@@ -222,7 +236,7 @@ class _NavState extends State<DriverNavigationScreen>
       _syncCoords();
       _ensurePoller();
     } catch (e) {
-      if (mounted) setState(() => _fetchError = e.toString());
+      if (mounted) setState(() => _fetchError = userMessage(e, fallback: 'Unable to load trip details right now.'));
     } finally {
       if (mounted) setState(() => _loadingRide = false);
     }
@@ -242,12 +256,16 @@ class _NavState extends State<DriverNavigationScreen>
       },
       onData: (payload) {
         if (!mounted) return;
-        final ridesRaw = payload['rides'] is List ? payload['rides'] as List : const [];
+        final ridesRaw =
+            payload['rides'] is List ? payload['rides'] as List : const [];
         Map<String, dynamic>? next;
         for (final item in ridesRaw) {
           if (item is! Map) continue;
           final m = item.map((k, v) => MapEntry(k.toString(), v));
-          if (m['id']?.toString() == _rideId) { next = m; break; }
+          if (m['id']?.toString() == _rideId) {
+            next = m;
+            break;
+          }
         }
         next ??= ridesRaw.isNotEmpty ? safeMap(ridesRaw.first) : null;
         if (next == null) return;
@@ -263,14 +281,36 @@ class _NavState extends State<DriverNavigationScreen>
         });
 
         // Payment confirmation modal
-        if (next['payment_status']?.toString() == 'awaiting_driver_confirmation' &&
+        if (next['payment_status']?.toString() ==
+                'awaiting_driver_confirmation' &&
             !_paymentModalShown) {
           _showPaymentConfirmationModal();
         }
 
         // Trip ended
         if (nextStatus == 'completed' || nextStatus == 'cancelled') {
+          final wasEnded = _tripEnded;
           _onTripEnded();
+          if (nextStatus == 'completed' && !wasEnded && next['customer_rating'] == null && !_hasSkippedRating) {
+            final id = _readInt(next['id']) ?? _readInt(_rideId);
+            if (id != null) {
+              Future.microtask(() async {
+                if (!mounted) return;
+                final rated = await RateCustomerSheet.show(
+                  context,
+                  rideId: id,
+                  customerName: _passenger?['full_name'] ?? _passenger?['name'],
+                );
+                if (rated == true && mounted) {
+                  setState(() {
+                    _ride = {...?_ride, 'customer_rating': 5};
+                  });
+                } else if (mounted) {
+                  setState(() => _hasSkippedRating = true);
+                }
+              });
+            }
+          }
           return;
         }
 
@@ -291,8 +331,12 @@ class _NavState extends State<DriverNavigationScreen>
     final dLat = _readDouble(_ride?['dropoff_lat']);
     final dLng = _readDouble(_ride?['dropoff_lng']);
 
-    final pickup = (pLat != null && pLng != null) ? [pLng, pLat] : _pickup ?? _kFallbackPickup;
-    final drop = (dLat != null && dLng != null) ? [dLng, dLat] : _dropoff ?? _kFallbackDrop;
+    final pickup = (pLat != null && pLng != null)
+        ? [pLng, pLat]
+        : _pickup ?? _kFallbackPickup;
+    final drop = (dLat != null && dLng != null)
+        ? [dLng, dLat]
+        : _dropoff ?? _kFallbackDrop;
 
     setState(() {
       _pickup = pickup;
@@ -311,8 +355,47 @@ class _NavState extends State<DriverNavigationScreen>
   // ─────────────────────────────────────────────────────────────
   // Route / Directions  (Bolt logic: fetch sparingly, follow smoothly)
   // ─────────────────────────────────────────────────────────────
-  List<double> get _destination =>
-      _shouldNavToDropoff ? (_dropoff ?? _kFallbackDrop) : (_pickup ?? _kFallbackPickup);
+  List? _lastKnownStops;
+
+  /// The ride's stops, preferring whatever was last genuinely seen on the live ride record. Once
+  /// the ride has reported stops at least once, this stops falling back to the original offer's
+  /// frozen snapshot — even if some later fetch/poll response happens to omit the key — so a
+  /// backend regression that silently drops 'stops' from one response can't make the UI look
+  /// permanently stuck on stop 1 again the way it did before the poller ate the driver's progress.
+  List? get _effectiveStops {
+    final rideStops = _ride?['stops'];
+    if (rideStops is List && rideStops.isNotEmpty) {
+      _lastKnownStops = rideStops;
+    }
+    return _lastKnownStops ?? _offer?['stops'];
+  }
+
+  Map? get _currentActiveStop {
+    final stopsRaw = _effectiveStops;
+    if (stopsRaw is List && stopsRaw.isNotEmpty) {
+      final validStops = stopsRaw.whereType<Map>().toList();
+      final uncompleted =
+          validStops.where((s) => s['status'] != 'completed').toList();
+      if (uncompleted.isNotEmpty) {
+        return uncompleted.first;
+      }
+    }
+    return null;
+  }
+
+  List<double> get _destination {
+    final activeStop = _currentActiveStop;
+    if (activeStop != null) {
+      final sLat = _readDouble(activeStop['lat']);
+      final sLng = _readDouble(activeStop['lng']);
+      if (sLat != null && sLng != null) {
+        return [sLng, sLat];
+      }
+    }
+    return _shouldNavToDropoff
+        ? (_dropoff ?? _kFallbackDrop)
+        : (_pickup ?? _kFallbackPickup);
+  }
 
   bool get _shouldNavToDropoff {
     switch (_status) {
@@ -327,8 +410,10 @@ class _NavState extends State<DriverNavigationScreen>
     return false;
   }
 
-  List<double>? get _driverLonLat {
-    if (_latestPos != null) return [_latestPos!.longitude, _latestPos!.latitude];
+  List<double>? get _riderLonLat {
+    if (_latestPos != null) {
+      return [_latestPos!.longitude, _latestPos!.latitude];
+    }
     final lat = _readDouble(_ride?['driver_lat']);
     final lng = _readDouble(_ride?['driver_lng']);
     if (lat != null && lng != null) return [lng, lat];
@@ -340,21 +425,26 @@ class _NavState extends State<DriverNavigationScreen>
     if (_lastRouteFetchAt == null) return true;
     // Destination changed
     final dest = _destination;
-    if (_lastRouteDest != null && _dist(_lastRouteDest!, dest) > 20) return true;
-    // Driver is off-route: more than 40m from any polyline point.
+    if (_lastRouteDest != null && _dist(_lastRouteDest!, dest) > 20) {
+      return true;
+    }
+    // Rider is off-route: more than 40m from any polyline point.
     // This is the ONLY movement-based trigger—avoids unnecessary resets during
     // normal on-route driving which was causing instruction refresh every ~10s.
     if (_fullRouteCoords.isNotEmpty && _minDistFromRoute > 40) return true;
     // 5-minute fallback: refresh route if no fetch has happened in a long time
     // (covers GPS dead zones or very long straight roads with no off-route detection).
-    if (DateTime.now().difference(_lastRouteFetchAt!) > const Duration(minutes: 5)) return true;
+    if (DateTime.now().difference(_lastRouteFetchAt!) >
+        const Duration(minutes: 5)) {
+      return true;
+    }
     return false;
   }
 
   Future<void> _fetchRoute({bool force = false}) async {
     if (_fetchingRoute) return;
     if (_mapCtrl == null) return;
-    final origin = _driverLonLat ?? _pickup ?? _kFallbackPickup;
+    final origin = _riderLonLat ?? _pickup ?? _kFallbackPickup;
     final dest = _destination;
     if (!force && !_needsReroute(origin)) return;
 
@@ -362,26 +452,35 @@ class _NavState extends State<DriverNavigationScreen>
     final svc = DirectionsService(CoreConfig.googleMapsApiKey);
     try {
       final route = await svc.getRoute(
-        fromLon: origin[0], fromLat: origin[1],
-        toLon: dest[0],    toLat: dest[1],
+        fromLon: origin[0],
+        fromLat: origin[1],
+        toLon: dest[0],
+        toLat: dest[1],
       );
       if (!mounted) return;
 
       // Compute progress
       final rem = route.distanceMeters;
-      final newTotal = (force || _initialRouteDist == null || rem > (_initialRouteDist! * 1.1))
-          ? rem : _initialRouteDist!;
-      final prog = newTotal <= 0 ? 0.0 : (1 - rem / newTotal).clamp(0.0, 1.0).toDouble();
+      final newTotal = (force ||
+              _initialRouteDist == null ||
+              rem > (_initialRouteDist! * 1.1))
+          ? rem
+          : _initialRouteDist!;
+      final prog =
+          newTotal <= 0 ? 0.0 : (1 - rem / newTotal).clamp(0.0, 1.0).toDouble();
 
-      // Always start at step 0 — the route is computed FROM the driver's current
+      // Always start at step 0 — the route is computed FROM the rider's current
       // position, so step 0 is always the first road segment ahead.
       // _syncStep() fast-forwards through already-passed steps on each GPS tick.
       // Display instruction is the NEXT step's maneuver (the upcoming turn),
-      // not step 0 ("Head north") which the driver is already doing.
+      // not step 0 ("Head north") which the rider is already doing.
       // For the last segment, fall back to the final step itself (arrival).
-      final displayStep = route.steps.length > 1 ? route.steps[1] : (route.steps.isNotEmpty ? route.steps[0] : null);
+      final displayStep = route.steps.length > 1
+          ? route.steps[1]
+          : (route.steps.isNotEmpty ? route.steps[0] : null);
       final instruction = _formatInstruction(displayStep);
-      final distText = _formatStepDistance(route.steps.isNotEmpty ? route.steps[0] : null);
+      final distText =
+          _formatStepDistance(route.steps.isNotEmpty ? route.steps[0] : null);
       final maneuver = displayStep?.maneuver;
 
       // Build polylines & store full coords for live trimming
@@ -397,7 +496,7 @@ class _NavState extends State<DriverNavigationScreen>
       setState(() {
         _fullRouteCoords = fullCoords;
         _polylines = overlay.polylines;
-        // Only keep the destination pin — the driver position is our custom bike marker
+        // Only keep the destination pin — the rider position is our custom bike marker
         _markers = overlay.markers
             .where((m) => m.markerId.value != 'route-origin')
             .toSet();
@@ -413,7 +512,8 @@ class _NavState extends State<DriverNavigationScreen>
           _navInstruction = instruction;
           _navDistance = distText;
           _currentManeuver = maneuver;
-          _heading = bearing; // only reset heading on force to avoid camera jump
+          _heading =
+              bearing; // only reset heading on force to avoid camera jump
         }
         // Routine reroutes: geometry/steps update silently.
         // _syncStep() will correct instruction on the very next GPS tick.
@@ -423,10 +523,8 @@ class _NavState extends State<DriverNavigationScreen>
       // Without this, old keys like '0_500' block new step-0 milestones after reroute.
       _spokenMilestones.clear();
 
-      _lastRouteOrigin = List<double>.from(origin);
       _lastRouteDest = List<double>.from(dest);
       _lastRouteFetchAt = DateTime.now();
-      _movedSinceLastFetch = 0;
 
       // Recentre camera on force fetch
       if (force && _mapCtrl != null) {
@@ -443,7 +541,7 @@ class _NavState extends State<DriverNavigationScreen>
         _zoom = _kNavZoom;
       }
 
-      await _updateDriverMarker();
+      await _updateRiderMarker();
 
       // Speak and animate card ONLY on forced fetches.
       // Routine reroutes are silent — _syncStep handles voice on step crossing.
@@ -459,7 +557,7 @@ class _NavState extends State<DriverNavigationScreen>
   }
 
   // ─────────────────────────────────────────────────────────────
-  // GPS stream  (camera follows driver heading smoothly)
+  // GPS stream  (camera follows rider heading smoothly)
   // ─────────────────────────────────────────────────────────────
   Future<void> _startGps() async {
     if (_posSub != null) return;
@@ -493,7 +591,8 @@ class _NavState extends State<DriverNavigationScreen>
     final bearing = (pos.heading != 0)
         ? pos.heading
         : (prev != null
-            ? _calculateBearing(prev.latitude, prev.longitude, pos.latitude, pos.longitude)
+            ? _calculateBearing(
+                prev.latitude, prev.longitude, pos.latitude, pos.longitude)
             : _heading);
 
     // Track movement
@@ -501,20 +600,15 @@ class _NavState extends State<DriverNavigationScreen>
         ? geolocator.Geolocator.distanceBetween(
             prev.latitude, prev.longitude, pos.latitude, pos.longitude)
         : 0.0;
-    // Determine if driver is actually moving (speed > 0.3 m/s ≈ 1 km/h or moved >1.5m)
+    // Determine if rider is actually moving (speed > 0.3 m/s ≈ 1 km/h or moved >1.5m)
     // Lower thresholds improve detection in slow city traffic and on noisy GPS chips.
     _isMoving = pos.speed > 0.3 || movedNow > 1.5;
-
-    // Track movement only when actually in transit to avoid accumulation of GPS noise at rest
-    if (_isMoving) {
-      _movedSinceLastFetch += movedNow;
-    }
 
     _latestPos = pos;
     if (bearing != 0) _heading = bearing;
 
-    // ── 1. Update driver marker (non-blocking — fire and forget) ──
-    _updateDriverMarkerAsync(LatLng(pos.latitude, pos.longitude));
+    // ── 1. Update rider marker (non-blocking — fire and forget) ──
+    _updateRiderMarkerAsync(LatLng(pos.latitude, pos.longitude));
 
     // ── 2. Smooth camera follow (Bolt style: heading-up, tilted) ──
     if (_mapCtrl != null && !_isManualMode) {
@@ -580,27 +674,30 @@ class _NavState extends State<DriverNavigationScreen>
     // Step N+1's instruction = "Turn left" = what to do at step N's END (the turn ahead).
     // For the last step, show it directly (arrival instruction).
     final bool isLastStep = _stepIdx >= _steps.length - 1;
-    final DirectionsStep displayStep = isLastStep
-        ? _steps[_stepIdx]
-        : _steps[_stepIdx + 1];
-    final distToTurn = geolocator.Geolocator.distanceBetween(
-        pos.latitude, pos.longitude, _steps[_stepIdx].endLat, _steps[_stepIdx].endLon);
+    final DirectionsStep displayStep =
+        isLastStep ? _steps[_stepIdx] : _steps[_stepIdx + 1];
+    final distToTurn = geolocator.Geolocator.distanceBetween(pos.latitude,
+        pos.longitude, _steps[_stepIdx].endLat, _steps[_stepIdx].endLon);
     final instruction = _formatInstruction(displayStep);
     final distText = _formatRawDistance(distToTurn);
 
     // Keep card in sync every tick — instruction + distance + maneuver
-    if (advanced || instruction != _navInstruction || distText != _navDistance) {
+    if (advanced ||
+        instruction != _navInstruction ||
+        distText != _navDistance) {
       setState(() {
         _navInstruction = instruction;
         _navDistance = distText;
-        if (advanced) _currentManeuver = displayStep.maneuver; // update icon on step change
+        if (advanced) {
+          _currentManeuver = displayStep.maneuver; // update icon on step change
+        }
       });
     }
 
     // Phase 3: Distance milestone voice announcements
     // Fires at 500m, 200m, 50m approaching each turn.
-    // Key is only consumed when driver is moving, so GPS freeze doesn’t permanently
-    // suppress a threshold before the driver even passes it.
+    // Key is only consumed when rider is moving, so GPS freeze doesn’t permanently
+    // suppress a threshold before the rider even passes it.
     if (_navInstruction != null) {
       for (final milestone in _kMilestones) {
         final key = '${_stepIdx}_${milestone.toInt()}';
@@ -609,7 +706,7 @@ class _NavState extends State<DriverNavigationScreen>
             // Consume the milestone and speak
             _spokenMilestones.add(key);
             final voiceText = milestone <= 50
-                ? _navInstruction!          // “Turn left” — at the turn
+                ? _navInstruction! // “Turn left” — at the turn
                 : 'In $_navDistance, $_navInstruction'; // pre-turn with distance
             _maybeSpeakInstruction(voiceText);
           }
@@ -620,41 +717,18 @@ class _NavState extends State<DriverNavigationScreen>
     }
   }
 
-  /// Find the step the driver is currently approaching.
-  /// Scans from [searchFrom] forward and returns the step whose endpoint
-  /// is NEAREST to the driver — i.e., the turn they are heading toward.
-  /// This is correct because steps are ordered; a closer endpoint ahead
-  /// means that's the active step. Never returns a step before searchFrom.
-  int _bestStepIndex(List<DirectionsStep> steps, List<double> driverLonLat,
-      {int searchFrom = 0}) {
-    if (steps.isEmpty) return 0;
-    final start = searchFrom.clamp(0, steps.length - 1);
-    double minDist = double.infinity;
-    int best = start;
-    for (var i = start; i < steps.length; i++) {
-      final d = geolocator.Geolocator.distanceBetween(
-          driverLonLat[1], driverLonLat[0],
-          steps[i].endLat, steps[i].endLon);
-      if (d < minDist) {
-        minDist = d;
-        best = i;
-      }
-    }
-    return best;
-  }
-
   // ─────────────────────────────────────────────────────────────
-  // Driver marker — non-blocking async build
+  // Rider marker — non-blocking async build
   // ─────────────────────────────────────────────────────────────
 
   /// Fire-and-forget: updates marker in background without blocking GPS loop.
-  void _updateDriverMarkerAsync(LatLng pos) {
+  void _updateRiderMarkerAsync(LatLng pos) {
     if (_markerUpdatePending) return; // skip if previous build still in flight
     _markerUpdatePending = true;
     _ensureIcon().then((icon) {
       if (!mounted) return;
       final m = Marker(
-        markerId: const MarkerId('driver'),
+        markerId: const MarkerId('rider'),
         position: pos,
         icon: icon,
         anchor: const Offset(0.5, 0.5),
@@ -662,7 +736,7 @@ class _NavState extends State<DriverNavigationScreen>
         flat: true,
       );
       setState(() {
-        _driverMarker = m;
+        _riderMarker = m;
         _markerUpdatePending = false;
       });
     }).catchError((_) {
@@ -671,20 +745,20 @@ class _NavState extends State<DriverNavigationScreen>
   }
 
   /// Called synchronously from _fetchRoute (first run, icon may need rendering).
-  Future<void> _updateDriverMarker() async {
+  Future<void> _updateRiderMarker() async {
     if (_mapCtrl == null) return;
-    final pos = _driverLonLat ?? _pickup ?? _kFallbackPickup;
+    final pos = _riderLonLat ?? _pickup ?? _kFallbackPickup;
     final icon = await _ensureIcon();
     if (!mounted) return;
     final m = Marker(
-      markerId: const MarkerId('driver'),
+      markerId: const MarkerId('rider'),
       position: LatLng(pos[1], pos[0]),
       icon: icon,
       anchor: const Offset(0.5, 0.5),
       rotation: _heading,
       flat: true,
     );
-    setState(() => _driverMarker = m);
+    setState(() => _riderMarker = m);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -692,7 +766,7 @@ class _NavState extends State<DriverNavigationScreen>
   // Returns (drivingDistanceMetres, minDistFromRouteMetres)
   // The min-dist is stored in _minDistFromRoute for off-route detection.
   // ─────────────────────────────────────────────────────────────
-  (double, double)? _trimPolyline(LatLng driverPos) {
+  (double, double)? _trimPolyline(LatLng riderPos) {
     if (_fullRouteCoords.isEmpty) return null;
 
     // Find the closest point on the full route
@@ -700,10 +774,15 @@ class _NavState extends State<DriverNavigationScreen>
     double minDist = double.infinity;
     for (var i = 0; i < _fullRouteCoords.length; i++) {
       final d = geolocator.Geolocator.distanceBetween(
-        driverPos.latitude, driverPos.longitude,
-        _fullRouteCoords[i].latitude, _fullRouteCoords[i].longitude,
+        riderPos.latitude,
+        riderPos.longitude,
+        _fullRouteCoords[i].latitude,
+        _fullRouteCoords[i].longitude,
       );
-      if (d < minDist) { minDist = d; closestIdx = i; }
+      if (d < minDist) {
+        minDist = d;
+        closestIdx = i;
+      }
     }
 
     // Expose for off-route detection in _needsReroute
@@ -737,8 +816,10 @@ class _NavState extends State<DriverNavigationScreen>
     double total = 0;
     for (var i = 0; i < remaining.length - 1; i++) {
       total += geolocator.Geolocator.distanceBetween(
-          remaining[i].latitude, remaining[i].longitude,
-          remaining[i + 1].latitude, remaining[i + 1].longitude);
+          remaining[i].latitude,
+          remaining[i].longitude,
+          remaining[i + 1].latitude,
+          remaining[i + 1].longitude);
     }
     return (total, minDist);
   }
@@ -757,7 +838,9 @@ class _NavState extends State<DriverNavigationScreen>
     final c = ui.Offset(sz.width / 2, sz.height / 2);
 
     // Drop shadow
-    canvas.drawCircle(c, 28,
+    canvas.drawCircle(
+        c,
+        28,
         ui.Paint()
           ..color = AppTheme.primary.withValues(alpha: 0.25)
           ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 7));
@@ -799,7 +882,7 @@ class _NavState extends State<DriverNavigationScreen>
       _tripEnded = true;
       _polylines = const {};
       _markers = const {};
-      _navInstruction = 'Trip Completed';
+      _navInstruction = 'Delivery Completed';
       _navDistance = 'Destination Reached';
     });
     _cardAnimCtrl.forward();
@@ -808,57 +891,187 @@ class _NavState extends State<DriverNavigationScreen>
   Future<void> _advanceRide() async {
     final id = _readInt(_ride?['id']);
     if (id == null) return;
-    String? endpoint;
-    switch (_status) {
-      case 'completed':
-        return;
-      case 'awaiting_confirmation':
-        if (_ride?['payment_status']?.toString() == 'awaiting_driver_confirmation') {
-          endpoint = '/driver/confirm-cash';
-        } else {
-          return;
-        }
-      case 'on_trip':
-      case 'enroute_dropoff':
-        endpoint = '/driver/complete';
-      case 'arrived_pickup':
-      case 'driver_arrived':
-        endpoint = '/driver/start';
-      default:
-        endpoint = '/driver/arrived';
-    }
-    if (endpoint == null) return;
-
     final token = context.read<AuthStore>().token;
     if (token == null) return;
+    String? endpoint;
+    final activeStop = _currentActiveStop;
+    if (activeStop != null) {
+      final stopId = activeStop['id'];
+      final stopStatus = activeStop['status']?.toString() ?? 'pending';
+      final isDrop = activeStop['stop_type']?.toString() == 'dropoff';
+
+      if (stopStatus == 'pending') {
+        endpoint = '/driver/rides/$id/stops/$stopId/arrive';
+      } else if (stopStatus == 'arrived') {
+        // The ride-level complete endpoint marks every remaining stop as completed and ends the
+        // whole ride — correct for the final dropoff, but calling it for an earlier dropoff on a
+        // multi-dropoff route would prematurely finish the ride after just the first delivery.
+        final stops = _effectiveStops;
+        final isLastStop = stops == null ||
+            stops.whereType<Map>().every((s) =>
+                (_readInt(s['sequence']) ?? 0) <=
+                (_readInt(activeStop['sequence']) ?? 0));
+        if (isDrop && isLastStop) {
+          endpoint = '/driver/complete';
+        } else {
+          endpoint = '/driver/rides/$id/stops/$stopId/complete';
+        }
+      }
+    }
+
+    if (endpoint == null) {
+      switch (_status) {
+        case 'completed':
+          if (_ride?['customer_rating'] == null && !_hasSkippedRating) {
+            final rated = await RateCustomerSheet.show(
+              context,
+              rideId: id,
+              customerName: _passenger?['full_name'] ?? _passenger?['name'],
+            );
+            if (rated == true && mounted) {
+              setState(() {
+                _ride = {...?_ride, 'customer_rating': 5};
+              });
+            } else if (mounted) {
+              setState(() => _hasSkippedRating = true);
+            }
+          } else {
+            Navigator.of(context).maybePop();
+          }
+          return;
+        case 'awaiting_confirmation':
+          if (_ride?['payment_status']?.toString() ==
+              'awaiting_driver_confirmation') {
+            endpoint = '/driver/confirm-cash';
+          } else {
+            return;
+          }
+        case 'on_trip':
+        case 'enroute_dropoff':
+          endpoint = '/driver/complete';
+        case 'arrived_pickup':
+        case 'driver_arrived':
+          endpoint = '/driver/start';
+        default:
+          endpoint = '/driver/arrived';
+      }
+    }
+
     setState(() => _actionLoading = true);
     final api = ApiClient(baseUrl: apiBase, authToken: token);
     try {
       final payload = <String, dynamic>{'ride_id': id};
       if (endpoint == '/driver/complete') {
         final proof = await _captureDeliveryProof();
-        if (proof == null) { setState(() => _actionLoading = false); return; }
+        if (proof == null) {
+          setState(() => _actionLoading = false);
+          return;
+        }
         payload['delivery_photo_base64'] = proof;
       }
       final res = await api.post(endpoint, payload);
       if (!mounted) return;
-      final updated = res is Map && res['ride'] is Map ? safeMap(res['ride']) : null;
+      final updated =
+          res is Map && res['ride'] is Map ? safeMap(res['ride']) : null;
       if (updated != null) {
         setState(() => _ride = updated);
         final next = updated['status']?.toString() ?? '';
         if (next == 'completed' || next == 'cancelled') {
           _onTripEnded();
+          if (next == 'completed' && updated['customer_rating'] == null && !_hasSkippedRating) {
+            final rated = await RateCustomerSheet.show(
+              context,
+              rideId: id,
+              customerName: _passenger?['full_name'] ?? _passenger?['name'],
+            );
+            if (rated == true && mounted) {
+              setState(() {
+                _ride = {...?_ride, 'customer_rating': 5};
+              });
+            } else if (mounted) {
+              setState(() => _hasSkippedRating = true);
+            }
+          }
         } else {
           unawaited(_fetchRoute(force: true));
         }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to update ride: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(userMessage(e, fallback: 'Unable to update ride'))));
       }
     } finally {
       if (mounted) setState(() => _actionLoading = false);
+    }
+  }
+
+  bool get _canRelinquish =>
+      !_tripEnded &&
+      [
+        'accepted',
+        'enroute_pickup',
+        'arrived_pickup',
+        'driver_arrived',
+      ].contains(_status);
+
+  Future<void> _cancelAssignment() async {
+    final id = _readInt(_ride?['id']);
+    if (id == null || _cancellingAssignment) return;
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Release this delivery?'),
+        content: TextField(
+          controller: reasonController,
+          maxLength: 255,
+          decoration: const InputDecoration(
+              labelText: 'Reason', hintText: 'For example: motorcycle issue'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Keep delivery')),
+          TextButton(
+            onPressed: () {
+              final value = reasonController.text.trim();
+              if (value.isNotEmpty) Navigator.pop(ctx, value);
+            },
+            child: const Text('Release'),
+          ),
+        ],
+      ),
+    );
+    reasonController.dispose();
+    if (reason == null || !mounted) return;
+    setState(() => _cancellingAssignment = true);
+    try {
+      final token = context.read<AuthStore>().token;
+      if (token == null) throw Exception('Please log in again.');
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      await api.post('/driver/cancel', {'ride_id': id, 'reason': reason});
+      _onTripEnded();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Delivery released for reassignment.')),
+      );
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              userMessage(
+                error,
+                fallback: 'Unable to release delivery. Please try again.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cancellingAssignment = false);
     }
   }
 
@@ -866,7 +1079,7 @@ class _NavState extends State<DriverNavigationScreen>
   // Voice
   // ─────────────────────────────────────────────────────────────
   void _maybeSpeakInstruction(String? text) {
-    // Never speak at rest — driver must be actively moving
+    // Never speak at rest — rider must be actively moving
     if (!_isMoving) return;
     if (text == null || text.trim().isEmpty || kIsWeb) return;
     // Don't repeat the same instruction within 20 seconds
@@ -941,42 +1154,94 @@ class _NavState extends State<DriverNavigationScreen>
   // UI helpers
   // ─────────────────────────────────────────────────────────────
   String get _primaryLabel {
+    final activeStop = _currentActiveStop;
+    if (activeStop != null) {
+      final stopStatus = activeStop['status']?.toString() ?? 'pending';
+      final isDrop = activeStop['stop_type']?.toString() == 'dropoff';
+      final stopName =
+          activeStop['name']?.toString() ?? (isDrop ? 'Drop-off' : 'Store');
+      final seq = activeStop['sequence'] ?? 1;
+
+      if (stopStatus == 'pending') {
+        return isDrop
+            ? 'Arrived at Drop-off'
+            : 'Arrived at Stop $seq ($stopName)';
+      } else if (stopStatus == 'arrived') {
+        return isDrop ? 'Complete Delivery' : 'Pick Up Order ($stopName)';
+      }
+    }
+
     switch (_status) {
       case 'awaiting_confirmation':
-        if (_ride?['payment_status']?.toString() == 'awaiting_driver_confirmation') {
-          final methodId = (_ride?['payment_method_id'] ?? '').toString().toLowerCase();
+        if (_ride?['payment_status']?.toString() ==
+            'awaiting_driver_confirmation') {
+          final methodId =
+              (_ride?['payment_method_id'] ?? '').toString().toLowerCase();
           if (methodId.contains('transfer')) return 'Confirm Transfer';
           if (methodId.contains('atm')) return 'Confirm POS Payment';
           return 'Confirm Cash Payment';
         }
         return 'Awaiting Confirmation';
-      case 'completed': return 'Trip Completed';
+      case 'completed':
+        if (_ride?['customer_rating'] == null) {
+          return 'Rate Customer';
+        }
+        return 'Done';
       case 'on_trip':
-      case 'enroute_dropoff': return 'End Trip';
+      case 'enroute_dropoff':
+        return 'Delivery Complete';
       case 'arrived_pickup':
-      case 'driver_arrived': return 'Start Trip';
-      default: return 'Arrived at Pickup';
+      case 'driver_arrived':
+        return 'Start Delivery';
+      default:
+        return 'Arrived at Pickup';
     }
   }
 
   bool get _primaryDisabled {
     if (_status == 'awaiting_confirmation') {
-      return _ride?['payment_status']?.toString() != 'awaiting_driver_confirmation';
+      return _ride?['payment_status']?.toString() !=
+          'awaiting_driver_confirmation';
     }
-    return _status == 'completed';
+    return false;
   }
 
   String get _statusLabel {
+    final activeStop = _currentActiveStop;
+    if (activeStop != null) {
+      final stopStatus = activeStop['status']?.toString() ?? 'pending';
+      final isDrop = activeStop['stop_type']?.toString() == 'dropoff';
+      final stopName =
+          activeStop['name']?.toString() ?? (isDrop ? 'Customer' : 'Store');
+      final seq = activeStop['sequence'] ?? 1;
+
+      if (stopStatus == 'pending') {
+        return isDrop
+            ? 'En route to drop-off: $stopName'
+            : 'En route to Stop $seq: $stopName';
+      } else if (stopStatus == 'arrived') {
+        return isDrop
+            ? 'Arrived at drop-off: $stopName'
+            : 'Arrived at Stop $seq: $stopName';
+      }
+    }
+
     switch (_status) {
       case 'accepted':
-      case 'enroute_pickup': return 'En route to pickup';
+      case 'enroute_pickup':
+        return 'En route to pickup';
       case 'arrived_pickup':
-      case 'driver_arrived': return 'Arrived at pickup';
+      case 'driver_arrived':
+        return 'Arrived at pickup';
       case 'on_trip':
-      case 'enroute_dropoff': return 'Delivering package';
-      case 'awaiting_confirmation': return 'Awaiting confirmation';
-      case 'completed': return 'Delivered ✓';
-      default: return 'Tracking live';
+      case 'enroute_dropoff':
+        return 'Delivering package';
+      case 'awaiting_confirmation':
+        return 'Awaiting confirmation';
+      case 'completed':
+        return 'Delivered ✓';
+      default:
+        return 'Tracking live';
     }
   }
 
@@ -986,26 +1251,90 @@ class _NavState extends State<DriverNavigationScreen>
   @override
   Widget build(BuildContext context) {
     final pickup = _pickup ?? _kFallbackPickup;
-    final allMarkers = <Marker>{..._markers, if (_driverMarker != null) _driverMarker!};
 
-    final pickupAddress = _ride?['pickup_address'] ?? _offer?['pickup_address'] ?? 'Pickup Location';
-    final dropAddress = _ride?['dropoff_address'] ?? _offer?['dropoff_address'] ?? 'Drop-off Location';
-    final passengerName = _passenger?['full_name'] ?? _passenger?['name'] ?? 'Passenger';
-    final passengerPhone = _readString(_passenger?['phone'] ?? _passenger?['mobile']);
-    final passengerRating = _readDouble(_passenger?['rating']) ?? 4.8;
-    final passengerTrips = _readInt(_passenger?['trips_count']) ?? 127;
+    final stopsRaw = _effectiveStops;
+    final stopMarkers = <Marker>{};
+    Map? currentActiveStop;
+    int currentStopSeq = 1;
+    int totalStopsCount = 1;
+
+    if (stopsRaw is List && stopsRaw.isNotEmpty) {
+      final validStops = stopsRaw.whereType<Map>().toList();
+      totalStopsCount = validStops.length;
+      final uncompleted = validStops.where((s) => s['status'] != 'completed').toList();
+      currentActiveStop = uncompleted.isNotEmpty ? uncompleted.first : validStops.last;
+      currentStopSeq = (currentActiveStop['sequence'] is int)
+          ? currentActiveStop['sequence']
+          : int.tryParse(currentActiveStop['sequence'].toString()) ?? 1;
+
+      for (final s in validStops) {
+        final sLat = _readDouble(s['lat']);
+        final sLng = _readDouble(s['lng']);
+        if (sLat == null || sLng == null) continue;
+        final seq = s['sequence'] ?? 1;
+        final isDrop = s['stop_type'] == 'dropoff';
+        final isComp = s['status'] == 'completed';
+        final isNext = uncompleted.isNotEmpty && uncompleted.first['id'] == s['id'];
+
+        final hue = isComp
+            ? BitmapDescriptor.hueCyan
+            : (isDrop
+                ? BitmapDescriptor.hueRed
+                : (isNext ? BitmapDescriptor.hueGreen : BitmapDescriptor.hueOrange));
+
+        stopMarkers.add(Marker(
+          markerId: MarkerId('stop_${s['id'] ?? seq}'),
+          position: LatLng(sLat, sLng),
+          icon: BitmapDescriptor.defaultMarkerWithHue(hue),
+          infoWindow: InfoWindow(
+            title: isDrop ? 'Drop-off: ${s['name'] ?? 'Customer'}' : 'Stop $seq: ${s['name'] ?? 'Pickup'}',
+            snippet: s['address'] ?? '',
+          ),
+        ));
+      }
+    }
+
+    final allMarkers = <Marker>{
+      ..._markers,
+      ...stopMarkers,
+      if (_riderMarker != null) _riderMarker!
+    };
+
+    final rawPickupAddress = _ride?['pickup_address'] ??
+        _offer?['pickup_address'] ??
+        'Pickup Location';
+    final pickupAddress = (currentActiveStop != null && totalStopsCount > 2)
+        ? 'Stop $currentStopSeq of $totalStopsCount: ${currentActiveStop['name']} (${currentActiveStop['address'] ?? rawPickupAddress})'
+        : rawPickupAddress;
+    final dropAddress = _ride?['dropoff_address'] ??
+        _offer?['dropoff_address'] ??
+        'Drop-off Location';
+    final passengerName =
+        _passenger?['full_name'] ?? _passenger?['name'] ?? 'Customer';
+    final passengerPhone =
+        _readString(_passenger?['phone'] ?? _passenger?['mobile']);
+    final passengerRating = _readDouble(_passenger?['rating']);
+    final passengerTrips = _readInt(_passenger?['trips_count']) ?? 0;
     final tripCode = (_ride?['id'] ?? '').toString();
-    final distKm = _readDouble(_ride?['distance_km'] ?? _offer?['distance_km']) ?? 0;
-    final earnings = _readDouble(_ride?['total'] ?? _offer?['estimated_earnings']) ?? 0;
-    final pkgDesc = _readString(_ride?['package_description'] ?? _offer?['package_description']);
-    final pkgWeight = _readDouble(_ride?['package_weight_kg'] ?? _offer?['package_weight_kg']);
-    final recipientName = _readString(_ride?['recipient_name'] ?? _offer?['recipient_name']);
-    final recipientPhone = _readString(_ride?['recipient_phone'] ?? _offer?['recipient_phone']);
-    final delivNotes = _readString(_ride?['delivery_instructions'] ?? _offer?['delivery_instructions']);
+    final distKm =
+        _readDouble(_ride?['distance_km'] ?? _offer?['distance_km']) ?? 0;
+    final earnings =
+        _readDouble(_ride?['total'] ?? _offer?['estimated_earnings']) ?? 0;
+    final pkgDesc = _readString(
+        _ride?['package_description'] ?? _offer?['package_description']);
+    final pkgWeight = _readDouble(
+        _ride?['package_weight_kg'] ?? _offer?['package_weight_kg']);
+    final recipientName =
+        _readString(_ride?['recipient_name'] ?? _offer?['recipient_name']);
+    final recipientPhone =
+        _readString(_ride?['recipient_phone']);
+    final delivNotes = _readString(
+        _ride?['delivery_instructions'] ?? _offer?['delivery_instructions']);
     final weightLabel = pkgWeight != null
         ? '${pkgWeight % 1 == 0 ? pkgWeight.toInt() : pkgWeight.toStringAsFixed(1)} kg'
         : null;
-    final recipientValue = [recipientName, recipientPhone].whereType<String>().join(' • ');
+    final recipientValue =
+        [recipientName, recipientPhone].whereType<String>().join(' • ');
 
     // Live metrics
     final effDist = _routeDistMeters;
@@ -1014,7 +1343,9 @@ class _NavState extends State<DriverNavigationScreen>
         ? 'Destination Reached'
         : effDist != null
             ? _formatRawDistance(effDist)
-            : distKm > 0 ? '${distKm.toStringAsFixed(1)} km' : '—';
+            : distKm > 0
+                ? '${distKm.toStringAsFixed(1)} km'
+                : '—';
     final etaLabel = _tripEnded
         ? 'Arrived'
         : effDur != null
@@ -1056,7 +1387,9 @@ class _NavState extends State<DriverNavigationScreen>
 
           // ── 2. Top gradient fade ─────────────────────────────
           Positioned(
-            top: 0, left: 0, right: 0,
+            top: 0,
+            left: 0,
+            right: 0,
             height: 180,
             child: IgnorePointer(
               child: DecoratedBox(
@@ -1064,7 +1397,10 @@ class _NavState extends State<DriverNavigationScreen>
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Colors.black.withValues(alpha: 0.45), Colors.transparent],
+                    colors: [
+                      Colors.black.withValues(alpha: 0.45),
+                      Colors.transparent
+                    ],
                   ),
                 ),
               ),
@@ -1074,20 +1410,29 @@ class _NavState extends State<DriverNavigationScreen>
           // ── 3. Floating instruction card (Bolt-style) ────────
           Positioned(
             top: MediaQuery.of(context).padding.top + 12,
-            left: 16, right: 16,
+            left: 16,
+            right: 16,
             child: SlideTransition(
               position: _cardSlide,
               child: FadeTransition(
                 opacity: _cardFade,
-                child: _InstructionCard(
-                  instruction: _tripEnded
-                      ? 'Trip Completed'
-                      : (_navInstruction ?? (_shouldNavToDropoff ? 'Heading to Drop-off' : 'Heading to Pickup')),
-                  distance: _tripEnded ? 'Destination Reached' : _navDistance,
-                  eta: etaLabel,
-                  progress: _routeProgress,
-                  maneuver: _currentManeuver,
-                  isCompleted: _tripEnded,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: _InstructionCard(
+                      instruction: _tripEnded
+                          ? 'Delivery Completed'
+                          : (_navInstruction ??
+                              (_shouldNavToDropoff
+                                  ? 'Heading to Drop-off'
+                                  : 'Heading to Pickup')),
+                      distance: _tripEnded ? 'Destination Reached' : _navDistance,
+                      eta: etaLabel,
+                      progress: _routeProgress,
+                      maneuver: _currentManeuver,
+                      isCompleted: _tripEnded,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1097,7 +1442,8 @@ class _NavState extends State<DriverNavigationScreen>
           if (_fetchingRoute)
             Positioned(
               top: MediaQuery.of(context).padding.top + 12,
-              left: 16, right: 16,
+              left: 16,
+              right: 16,
               child: const LinearProgressIndicator(
                 minHeight: 3,
                 backgroundColor: Colors.transparent,
@@ -1115,7 +1461,8 @@ class _NavState extends State<DriverNavigationScreen>
                 mini: true,
                 backgroundColor: Colors.white,
                 onPressed: _recenter,
-                child: const Icon(Icons.my_location_rounded, color: AppTheme.primary),
+                child: const Icon(Icons.my_location_rounded,
+                    color: AppTheme.primary),
               ),
             ),
 
@@ -1141,6 +1488,9 @@ class _NavState extends State<DriverNavigationScreen>
             primaryLoading: _actionLoading,
             primaryDisabled: _primaryDisabled,
             onPrimary: _advanceRide,
+            canCancel: _canRelinquish,
+            cancelLoading: _cancellingAssignment,
+            onCancel: _cancelAssignment,
             onCall: () => _showCallOptions(passengerName, passengerPhone),
             onMessage: () => _openChat(passengerName),
             fetchError: _fetchError,
@@ -1166,7 +1516,10 @@ class _NavState extends State<DriverNavigationScreen>
                 ListTile(
                   leading: const Icon(Icons.call_outlined),
                   title: const Text('In-app voice call'),
-                  onTap: () { Navigator.pop(ctx); _launchCall(name); },
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _launchCall(name);
+                  },
                 ),
               if (!kIsWeb) const Divider(),
               ListTile(
@@ -1175,7 +1528,10 @@ class _NavState extends State<DriverNavigationScreen>
                 subtitle: Text(phone ?? 'Number not available'),
                 enabled: phone != null,
                 onTap: phone != null
-                    ? () { Navigator.pop(ctx); _dialPhone(phone); }
+                    ? () {
+                        Navigator.pop(ctx);
+                        _dialPhone(phone);
+                      }
                     : null,
               ),
             ],
@@ -1190,7 +1546,7 @@ class _NavState extends State<DriverNavigationScreen>
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => CallScreen(
         peerName: name,
-        title: 'Calling Passenger',
+        title: 'Calling Customer',
         subtitle: '',
         rideId: _rideId,
         onCallStarted: _callPassenger,
@@ -1203,7 +1559,7 @@ class _NavState extends State<DriverNavigationScreen>
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => MessagingScreen(
         peerName: name,
-        peerTitle: 'Your Passenger',
+        peerTitle: 'Your Customer',
         rideId: _rideId ?? '',
         role: 'driver',
         onSendMessage: _sendMessage,
@@ -1216,7 +1572,7 @@ class _NavState extends State<DriverNavigationScreen>
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to open dialer')));
+            const SnackBar(content: Text('Unable to open dialer')));
       }
     }
   }
@@ -1227,33 +1583,45 @@ class _NavState extends State<DriverNavigationScreen>
     final token = context.read<AuthStore>().token;
     if (token == null) return;
     final api = ApiClient(baseUrl: apiBase, authToken: token);
-    final start = await api.post('/communications/call', {'ride_id': id, 'target': 'passenger'});
+    final start = await api
+        .post('/communications/call', {'ride_id': id, 'target': 'passenger'});
     _activeCallId = start['call_id']?.toString();
     final resp = await api.post('/communications/token', {'ride_id': id});
     final channel = resp['channel']?.toString();
     final tok = resp['token']?.toString();
     final uid = _parseUid(resp['uid']);
     if (tok != null && channel != null) {
-      await VoiceService.instance.joinChannel(channel: channel, uid: uid, token: tok);
+      await VoiceService.instance
+          .joinChannel(channel: channel, uid: uid, token: tok);
     }
   }
 
   Future<void> _handleCallEnd(CallLifecycleStatus status) async {
-    final id = _rideId; if (id == null) return;
-    final token = context.read<AuthStore>().token; if (token == null) return;
+    final id = _rideId;
+    if (id == null) return;
+    final token = context.read<AuthStore>().token;
+    if (token == null) return;
     final api = ApiClient(baseUrl: apiBase, authToken: token);
     final path = status == CallLifecycleStatus.connected
-        ? '/communications/call/end' : '/communications/call/cancel';
+        ? '/communications/call/end'
+        : '/communications/call/cancel';
     try {
-      await api.post(path, {'ride_id': id, if (_activeCallId != null) 'call_id': _activeCallId});
-    } catch (_) {} finally { _activeCallId = null; }
+      await api.post(path,
+          {'ride_id': id, if (_activeCallId != null) 'call_id': _activeCallId});
+    } catch (_) {
+    } finally {
+      _activeCallId = null;
+    }
   }
 
   Future<void> _sendMessage(String msg) async {
-    final id = _rideId; if (id == null) return;
-    final token = context.read<AuthStore>().token; if (token == null) return;
+    final id = _rideId;
+    if (id == null) return;
+    final token = context.read<AuthStore>().token;
+    if (token == null) return;
     final api = ApiClient(baseUrl: apiBase, authToken: token);
-    await api.post('/communications/message', {'ride_id': id, 'message': msg, 'target': 'passenger'});
+    await api.post('/communications/message',
+        {'ride_id': id, 'message': msg, 'target': 'passenger'});
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -1282,7 +1650,8 @@ class _NavState extends State<DriverNavigationScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 64, height: 64,
+              width: 64,
+              height: 64,
               decoration: BoxDecoration(
                 color: AppTheme.primary.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
@@ -1293,7 +1662,10 @@ class _NavState extends State<DriverNavigationScreen>
             const SizedBox(height: 24),
             Text(
               isTransfer ? 'Transfer Completed' : 'Payment Confirmation',
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.5),
+              style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5),
             ),
             const SizedBox(height: 16),
             Container(
@@ -1330,10 +1702,11 @@ class _NavState extends State<DriverNavigationScreen>
             const SizedBox(height: 20),
             Text(
               isTransfer
-                  ? 'The passenger has completed the bank transfer. Please confirm receipt.'
-                  : 'Please confirm that you have received the payment from the passenger.',
+                  ? 'The customer has completed the bank transfer. Please confirm receipt.'
+                  : 'Please confirm that you have received the payment from the customer.',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: AppTheme.muted, fontSize: 15, height: 1.5),
+              style: const TextStyle(
+                  color: AppTheme.muted, fontSize: 15, height: 1.5),
             ),
             const SizedBox(height: 32),
             ElevatedButton(
@@ -1342,7 +1715,8 @@ class _NavState extends State<DriverNavigationScreen>
                 _paymentModalShown = false;
                 _advanceRide();
               },
-              style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 56)),
+              style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 56)),
               child: const Text('Confirm Receipt'),
             ),
           ],
@@ -1356,7 +1730,6 @@ class _NavState extends State<DriverNavigationScreen>
   // ─────────────────────────────────────────────────────────────
   Future<String?> _captureDeliveryProof() async {
     final picker = ImagePicker();
-    Uint8List? preview;
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -1365,14 +1738,17 @@ class _NavState extends State<DriverNavigationScreen>
           borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(
-          left: 20, right: 20, top: 20,
-          bottom: 20 + MediaQuery.of(ctx).viewInsets.bottom),
+            left: 20,
+            right: 20,
+            top: 20,
+            bottom: 20 + MediaQuery.of(ctx).viewInsets.bottom),
         child: StatefulBuilder(
           builder: (_, set) {
             Future<void> snap() async {
               final shot = await picker.pickImage(
                   source: kIsWeb ? ImageSource.gallery : ImageSource.camera,
-                  imageQuality: 80, maxWidth: 1600);
+                  imageQuality: 80,
+                  maxWidth: 1600);
               if (shot != null) {
                 final bytes = await shot.readAsBytes();
                 if (ctx.mounted) Navigator.pop(ctx, base64Encode(bytes));
@@ -1383,18 +1759,21 @@ class _NavState extends State<DriverNavigationScreen>
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text('Capture Delivery Proof',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                    style:
+                        TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
                 const SizedBox(height: 8),
-                const Text('Snap the package before marking trip complete.',
+                const Text('Snap the package before marking delivery complete.',
                     style: TextStyle(color: AppTheme.muted)),
                 const SizedBox(height: 20),
                 // Verification Code Display
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                   decoration: BoxDecoration(
                     color: AppTheme.primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.primary.withValues(alpha: 0.2)),
+                    border: Border.all(
+                        color: AppTheme.primary.withValues(alpha: 0.2)),
                   ),
                   child: Column(
                     children: [
@@ -1429,11 +1808,8 @@ class _NavState extends State<DriverNavigationScreen>
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: AppTheme.primarySoft),
                     ),
-                    child: preview != null
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: Image.memory(preview!, fit: BoxFit.cover))
-                        : const Center(child: Icon(Icons.photo_camera_back_outlined,
+                    child: const Center(
+                        child: Icon(Icons.photo_camera_back_outlined,
                             size: 40, color: AppTheme.muted)),
                   ),
                 ),
@@ -1468,11 +1844,13 @@ class _NavState extends State<DriverNavigationScreen>
     final b = tLat * math.pi / 180;
     final dL = (tLon - fLon) * math.pi / 180;
     final y = math.sin(dL) * math.cos(b);
-    final x = math.cos(a) * math.sin(b) - math.sin(a) * math.cos(b) * math.cos(dL);
+    final x =
+        math.cos(a) * math.sin(b) - math.sin(a) * math.cos(b) * math.cos(dL);
     return (math.atan2(y, x) * 180 / math.pi + 360) % 360;
   }
 
-  double _estimateEtaSeconds(double meters) => (meters / 1000 / 30 * 60 * 60).clamp(60, 7200);
+  double _estimateEtaSeconds(double meters) =>
+      (meters / 1000 / 30 * 60 * 60).clamp(60, 7200);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1499,12 +1877,22 @@ class _InstructionCard extends StatelessWidget {
     if (isCompleted) return Icons.check_circle_rounded;
     if (maneuver == null) return Icons.navigation_rounded;
     final m = maneuver!.toLowerCase();
-    if (m.contains('uturn') && m.contains('left')) return Icons.u_turn_left_rounded;
+    if (m.contains('uturn') && m.contains('left')) {
+      return Icons.u_turn_left_rounded;
+    }
     if (m.contains('uturn')) return Icons.u_turn_right_rounded;
-    if (m.contains('sharp') && m.contains('left')) return Icons.turn_sharp_left_rounded;
-    if (m.contains('sharp') && m.contains('right')) return Icons.turn_sharp_right_rounded;
-    if (m.contains('slight') && m.contains('left')) return Icons.turn_slight_left_rounded;
-    if (m.contains('slight') && m.contains('right')) return Icons.turn_slight_right_rounded;
+    if (m.contains('sharp') && m.contains('left')) {
+      return Icons.turn_sharp_left_rounded;
+    }
+    if (m.contains('sharp') && m.contains('right')) {
+      return Icons.turn_sharp_right_rounded;
+    }
+    if (m.contains('slight') && m.contains('left')) {
+      return Icons.turn_slight_left_rounded;
+    }
+    if (m.contains('slight') && m.contains('right')) {
+      return Icons.turn_slight_right_rounded;
+    }
     if (m.contains('left')) return Icons.turn_left_rounded;
     if (m.contains('right')) return Icons.turn_right_rounded;
     if (m.contains('straight')) return Icons.straight_rounded;
@@ -1518,9 +1906,8 @@ class _InstructionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final iconColor = isCompleted ? Colors.green.shade400 : AppTheme.secondary;
-    final cardColor = isCompleted
-        ? const Color(0xF0143D1A)
-        : const Color(0xFF28292A);
+    final cardColor =
+        isCompleted ? const Color(0xF0143D1A) : const Color(0xFF28292A);
 
     return Material(
       color: Colors.transparent,
@@ -1615,11 +2002,13 @@ class _InstructionCard extends StatelessWidget {
                 ),
                 // ETA badge
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: AppTheme.secondary.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppTheme.secondary.withValues(alpha: 0.4)),
+                    border: Border.all(
+                        color: AppTheme.secondary.withValues(alpha: 0.4)),
                   ),
                   child: Text(
                     eta,
@@ -1660,7 +2049,9 @@ class _InstructionCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(2),
                         boxShadow: [
                           BoxShadow(
-                            color: (isCompleted ? Colors.green : AppTheme.secondary)
+                            color: (isCompleted
+                                    ? Colors.green
+                                    : AppTheme.secondary)
                                 .withValues(alpha: 0.6),
                             blurRadius: 6,
                             spreadRadius: 1,
@@ -1682,14 +2073,15 @@ class _InstructionCard extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────
 // Bottom info sheet
 // ─────────────────────────────────────────────────────────────
-class _BottomInfoSheet extends StatefulWidget {
+@visibleForTesting
+class BottomDeliveryInfoSheet extends StatefulWidget {
   final String statusLabel;
   final String pickupAddress;
   final String dropAddress;
   final String distLabel;
   final String etaLabel;
   final String passengerName;
-  final double passengerRating;
+  final double? passengerRating;
   final int passengerTrips;
   final String? passengerPhone;
   final String tripCode;
@@ -1703,11 +2095,15 @@ class _BottomInfoSheet extends StatefulWidget {
   final bool primaryLoading;
   final bool primaryDisabled;
   final VoidCallback onPrimary;
+  final bool canCancel;
+  final bool cancelLoading;
+  final VoidCallback onCancel;
   final VoidCallback onCall;
   final VoidCallback onMessage;
   final String? fetchError;
 
-  const _BottomInfoSheet({
+  const BottomDeliveryInfoSheet({
+    super.key,
     required this.statusLabel,
     required this.pickupAddress,
     required this.dropAddress,
@@ -1728,17 +2124,23 @@ class _BottomInfoSheet extends StatefulWidget {
     required this.primaryLoading,
     required this.primaryDisabled,
     required this.onPrimary,
+    required this.canCancel,
+    required this.cancelLoading,
+    required this.onCancel,
     required this.onCall,
     required this.onMessage,
     this.fetchError,
   });
 
   @override
-  State<_BottomInfoSheet> createState() => _BottomInfoSheetState();
+  State<BottomDeliveryInfoSheet> createState() => _BottomInfoSheetState();
 }
 
-class _BottomInfoSheetState extends State<_BottomInfoSheet> {
-  final DraggableScrollableController _dragCtrl = DraggableScrollableController();
+typedef _BottomInfoSheet = BottomDeliveryInfoSheet;
+
+class _BottomInfoSheetState extends State<BottomDeliveryInfoSheet> {
+  final DraggableScrollableController _dragCtrl =
+      DraggableScrollableController();
   double _currentSize = 0.35;
 
   @override
@@ -1769,10 +2171,8 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
-    
-    return Stack(
-      children: [
-        DraggableScrollableSheet(
+
+    return DraggableScrollableSheet(
           controller: _dragCtrl,
           initialChildSize: 0.35,
           minChildSize: 0.32,
@@ -1782,8 +2182,9 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
           builder: (context, scrollController) {
             return Container(
               decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(32)),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.15),
@@ -1813,12 +2214,16 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                       ),
                     ),
                   ),
-                  
+
                   Expanded(
-                    child: ListView(
-                      controller: scrollController,
-                      padding: EdgeInsets.fromLTRB(24, 0, 24, bottomPadding + 110),
-                      children: [
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 600),
+                        child: ListView(
+                          controller: scrollController,
+                          padding:
+                              EdgeInsets.fromLTRB(24, 0, 24, 24),
+                          children: [
                         // Header: Status & Metrics
                         Row(
                           children: [
@@ -1836,21 +2241,40 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                     ),
                                   ),
                                   const SizedBox(height: 6),
-                                  Row(
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
-                                      _StatusBadge(icon: Icons.navigation_rounded, label: widget.distLabel),
-                                      const SizedBox(width: 8),
-                                      _StatusBadge(icon: Icons.timer_rounded, label: widget.etaLabel, color: AppTheme.primary),
+                                      _StatusBadge(
+                                          icon: Icons.navigation_rounded,
+                                          label: widget.distLabel),
+                                      _StatusBadge(
+                                          icon: Icons.timer_rounded,
+                                          label: widget.etaLabel,
+                                          color: AppTheme.primary),
+                                      if (widget.pkgDesc?.toLowerCase().contains('ready immediately') == true ||
+                                          widget.delivNotes?.toLowerCase().contains('ready immediately') == true ||
+                                          widget.delivNotes?.toLowerCase().contains('no wait') == true)
+                                        const _StatusBadge(
+                                          icon: Icons.bolt_rounded,
+                                          label: 'Immediate Pickup',
+                                          color: AppTheme.success,
+                                        ),
                                     ],
                                   ),
                                 ],
                               ),
                             ),
                             _ModernActionBtn(
-                              icon: _isExpanded ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_up_rounded,
+                              icon: _isExpanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.keyboard_arrow_up_rounded,
                               onTap: _toggle,
                               isRound: true,
-                              bg: AppTheme.surfaceVariant.withValues(alpha: 0.5),
+                              bg: AppTheme.surfaceVariant
+                                  .withValues(alpha: 0.5),
                               iconColor: AppTheme.secondary,
                             ),
                           ],
@@ -1858,8 +2282,8 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                         const SizedBox(height: 24),
                         const Divider(height: 1),
                         const SizedBox(height: 24),
-                        
-                        // Passenger / Sender Info
+
+                        // Customer / Sender Info
                         Row(
                           children: [
                             Container(
@@ -1872,9 +2296,12 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                   end: Alignment.bottomRight,
                                 ),
                                 shape: BoxShape.circle,
-                                border: Border.all(color: AppTheme.primary.withValues(alpha: 0.1)),
+                                border: Border.all(
+                                    color: AppTheme.primary
+                                        .withValues(alpha: 0.1)),
                               ),
-                              child: const Icon(Icons.person_rounded, color: AppTheme.primary, size: 28),
+                              child: const Icon(Icons.person_rounded,
+                                  color: AppTheme.primary, size: 28),
                             ),
                             const SizedBox(width: 14),
                             Expanded(
@@ -1883,35 +2310,54 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                 children: [
                                   Text(
                                     widget.passengerName,
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 17),
                                   ),
                                   const SizedBox(height: 2),
                                   Row(
                                     children: [
-                                      const Icon(Icons.stars_rounded, size: 16, color: AppTheme.accent),
+                                      const Icon(Icons.stars_rounded,
+                                          size: 16, color: AppTheme.accent),
                                       const SizedBox(width: 4),
                                       Text(
-                                        widget.passengerRating.toStringAsFixed(1),
-                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                        widget.passengerRating == null
+                                            ? 'New customer'
+                                            : widget.passengerRating!
+                                                .toStringAsFixed(1),
+                                        style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700),
                                       ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        '${widget.passengerTrips} deliveries',
-                                        style: TextStyle(fontSize: 13, color: AppTheme.muted.withValues(alpha: 0.8)),
-                                      ),
+                                      if (widget.passengerTrips > 0) ...[
+                                        const SizedBox(width: 12),
+                                        Text(
+                                          '${widget.passengerTrips} deliveries',
+                                          style: TextStyle(
+                                              fontSize: 13,
+                                              color: AppTheme.muted
+                                                  .withValues(alpha: 0.8)),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ],
                               ),
                             ),
-                            _ModernActionBtn(icon: Icons.chat_bubble_rounded, onTap: widget.onMessage),
+                            _ModernActionBtn(
+                                icon: Icons.chat_bubble_rounded,
+                                onTap: widget.onMessage),
                             const SizedBox(width: 10),
-                            _ModernActionBtn(icon: Icons.phone_rounded, onTap: widget.onCall, isPrimary: true),
+                            _ModernActionBtn(
+                                icon: Icons.phone_rounded,
+                                onTap: widget.onCall,
+                                isPrimary: true),
                           ],
                         ),
-                        
+
                         const SizedBox(height: 32),
-                        const _SectionHeader(title: 'DELIVERY ROUTE', icon: Icons.map_rounded),
+                        const _SectionHeader(
+                            title: 'DELIVERY ROUTE', icon: Icons.map_rounded),
                         const SizedBox(height: 16),
                         _ModernRouteItem(
                           icon: Icons.circle_outlined,
@@ -1927,18 +2373,21 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                           color: Colors.redAccent,
                           isLast: true,
                         ),
-                        
+
                         const SizedBox(height: 32),
-                        const _SectionHeader(title: 'PARCEL DETAILS', icon: Icons.inventory_2_rounded),
+                        const _SectionHeader(
+                            title: 'PARCEL DETAILS',
+                            icon: Icons.inventory_2_rounded),
                         const SizedBox(height: 16),
-                        
+
                         // Enhanced Parcel Card
                         Container(
                           padding: const EdgeInsets.all(24),
                           decoration: BoxDecoration(
                             color: AppTheme.surface,
                             borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: AppTheme.border.withValues(alpha: 0.6)),
+                            border: Border.all(
+                                color: AppTheme.border.withValues(alpha: 0.6)),
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.black.withValues(alpha: 0.02),
@@ -1951,23 +2400,28 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text(
                                     'Package Overview',
-                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 16),
                                   ),
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(
-                                      color: AppTheme.accent.withValues(alpha: 0.1),
+                                      color: AppTheme.accent
+                                          .withValues(alpha: 0.1),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: Text(
                                       'ID: #${widget.tripCode.substring(math.max(0, widget.tripCode.length - 6))}',
                                       style: const TextStyle(
-                                        fontWeight: FontWeight.w800, 
-                                        fontSize: 12, 
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12,
                                         color: AppTheme.secondary,
                                       ),
                                     ),
@@ -1975,9 +2429,43 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                 ],
                               ),
                               const SizedBox(height: 20),
+                              if (widget.pkgDesc?.toLowerCase().contains('ready immediately') == true ||
+                                  widget.delivNotes?.toLowerCase().contains('ready immediately') == true ||
+                                  widget.delivNotes?.toLowerCase().contains('no wait') == true)
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 16),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppTheme.success.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                        color: AppTheme.success
+                                            .withValues(alpha: 0.3)),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(Icons.bolt_rounded,
+                                          size: 18, color: AppTheme.success),
+                                      SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          'Ready for Immediate Pickup • No Prep Wait',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.success,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               _ParcelInfoRow(
                                 label: 'Item Description',
-                                value: widget.pkgDesc ?? 'Standard Logistics Parcel',
+                                value: widget.pkgDesc ??
+                                    'Standard Logistics Parcel',
                                 icon: Icons.description_outlined,
                               ),
                               if (widget.weightLabel != null)
@@ -1992,7 +2480,8 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                   value: widget.recipientValue!,
                                   icon: Icons.person_outline_rounded,
                                 ),
-                              if (widget.delivNotes != null && widget.delivNotes!.isNotEmpty)
+                              if (widget.delivNotes != null &&
+                                  widget.delivNotes!.isNotEmpty)
                                 _ParcelInfoRow(
                                   label: 'Instructions',
                                   value: widget.delivNotes!,
@@ -2012,11 +2501,16 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                                       color: AppTheme.primary,
                                     ),
                                   ),
-                                  Container(width: 1, height: 30, color: AppTheme.border.withValues(alpha: 0.5)),
+                                  Container(
+                                      width: 1,
+                                      height: 30,
+                                      color: AppTheme.border
+                                          .withValues(alpha: 0.5)),
                                   Expanded(
                                     child: _ValueStat(
                                       label: 'DISTANCE',
-                                      value: '${widget.distKm.toStringAsFixed(1)} km',
+                                      value:
+                                          '${widget.distKm.toStringAsFixed(1)} km',
                                     ),
                                   ),
                                 ],
@@ -2024,7 +2518,7 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                             ],
                           ),
                         ),
-                        
+
                         if (widget.fetchError != null) ...[
                           const SizedBox(height: 24),
                           Container(
@@ -2035,12 +2529,16 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                             ),
                             child: Row(
                               children: [
-                                const Icon(Icons.warning_amber_rounded, color: AppTheme.error, size: 20),
+                                const Icon(Icons.warning_amber_rounded,
+                                    color: AppTheme.error, size: 20),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
                                     widget.fetchError!,
-                                    style: const TextStyle(color: AppTheme.error, fontSize: 12, fontWeight: FontWeight.w600),
+                                    style: const TextStyle(
+                                        color: AppTheme.error,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600),
                                   ),
                                 ),
                               ],
@@ -2050,44 +2548,70 @@ class _BottomInfoSheetState extends State<_BottomInfoSheet> {
                       ],
                     ),
                   ),
-                ],
+                ),
               ),
-            );
-          },
-        ),
-        
-        // Primary Action Button (Fixed at Bottom)
-        Positioned(
-          left: 0, right: 0, bottom: 0,
-          child: Container(
-            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).padding.bottom + 16),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter, end: Alignment.bottomCenter,
-                colors: [Colors.white.withValues(alpha: 0), Colors.white, Colors.white],
+              // Primary action button — laid out as part of the sheet's
+              // own content instead of floating over it, so it can never
+              // cover the customer row or clip the message/call buttons.
+              Container(
+                padding: EdgeInsets.fromLTRB(
+                    20, 16, 20, bottomPadding + 16),
+                color: Theme.of(context).colorScheme.surface,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.canCancel)
+                          TextButton(
+                            onPressed:
+                                widget.cancelLoading ? null : widget.onCancel,
+                            child: Text(widget.cancelLoading
+                                ? 'Releasing...'
+                                : 'Release delivery'),
+                          ),
+                        ElevatedButton(
+                          onPressed:
+                              widget.primaryDisabled || widget.primaryLoading
+                                  ? null
+                                  : widget.onPrimary,
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 56),
+                            backgroundColor: AppTheme.primary,
+                            disabledBackgroundColor:
+                                AppTheme.primary.withValues(alpha: 0.4),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16)),
+                            elevation: 4,
+                            shadowColor:
+                                AppTheme.primary.withValues(alpha: 0.4),
+                          ),
+                          child: widget.primaryLoading
+                              ? const SizedBox(
+                                  width: 24,
+                                  height: 24,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2.5, color: Colors.white))
+                              : Text(widget.primaryLabel,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 17,
+                                      color: Colors.white,
+                                      letterSpacing: 0.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            ),
-            child: ElevatedButton(
-              onPressed: widget.primaryDisabled || widget.primaryLoading ? null : widget.onPrimary,
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 56),
-                backgroundColor: AppTheme.primary,
-                disabledBackgroundColor: AppTheme.primary.withValues(alpha: 0.4),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                elevation: 4,
-                shadowColor: AppTheme.primary.withValues(alpha: 0.4),
-              ),
-              child: widget.primaryLoading
-                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
-                  : Text(widget.primaryLabel, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: Colors.white, letterSpacing: 0.5)),
-            ),
+            ],
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 }
-
 
 // New premium helper widgets
 class _StatusBadge extends StatelessWidget {
@@ -2098,23 +2622,26 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
-      color: (color ?? AppTheme.muted).withValues(alpha: 0.08),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 14, color: color ?? AppTheme.muted),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color ?? AppTheme.muted),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: (color ?? AppTheme.muted).withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(10),
         ),
-      ],
-    ),
-  );
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color ?? AppTheme.muted),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: color ?? AppTheme.muted),
+            ),
+          ],
+        ),
+      );
 }
 
 class _ModernActionBtn extends StatelessWidget {
@@ -2136,25 +2663,28 @@ class _ModernActionBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(isRound ? 30 : 16),
-      child: Container(
-        width: 48,
-        height: 48,
-        decoration: BoxDecoration(
-          color: bg ?? (isPrimary ? AppTheme.primary : AppTheme.primarySoft.withValues(alpha: 0.5)),
-          borderRadius: BorderRadius.circular(isRound ? 24 : 16),
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(isRound ? 30 : 16),
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: bg ??
+                  (isPrimary
+                      ? AppTheme.primary
+                      : AppTheme.primarySoft.withValues(alpha: 0.5)),
+              borderRadius: BorderRadius.circular(isRound ? 24 : 16),
+            ),
+            child: Icon(
+              icon,
+              color: iconColor ?? (isPrimary ? Colors.white : AppTheme.primary),
+              size: 22,
+            ),
+          ),
         ),
-        child: Icon(
-          icon,
-          color: iconColor ?? (isPrimary ? Colors.white : AppTheme.primary),
-          size: 22,
-        ),
-      ),
-    ),
-  );
+      );
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -2171,9 +2701,9 @@ class _SectionHeader extends StatelessWidget {
         Text(
           title,
           style: const TextStyle(
-            fontSize: 12, 
-            fontWeight: FontWeight.w900, 
-            color: AppTheme.secondary, 
+            fontSize: 12,
+            fontWeight: FontWeight.w900,
+            color: AppTheme.secondary,
             letterSpacing: 0.8,
           ),
         ),
@@ -2231,12 +2761,17 @@ class _ModernRouteItem extends StatelessWidget {
                 children: [
                   Text(
                     label,
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: color.withValues(alpha: 0.8), letterSpacing: 0.5),
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: color.withValues(alpha: 0.8),
+                        letterSpacing: 0.5),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     value,
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, height: 1.3),
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700, height: 1.3),
                   ),
                 ],
               ),
@@ -2266,7 +2801,8 @@ class _ParcelInfoRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
-        crossAxisAlignment: isLong ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+        crossAxisAlignment:
+            isLong ? CrossAxisAlignment.start : CrossAxisAlignment.center,
         children: [
           Icon(icon, size: 18, color: AppTheme.muted.withValues(alpha: 0.6)),
           const SizedBox(width: 12),
@@ -2276,11 +2812,15 @@ class _ParcelInfoRow extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.muted.withValues(alpha: 0.7)),
+                  style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.muted.withValues(alpha: 0.7)),
                 ),
                 Text(
                   value,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
@@ -2304,12 +2844,20 @@ class _ValueStat extends StatelessWidget {
       children: [
         Text(
           label,
-          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppTheme.muted.withValues(alpha: 0.6), letterSpacing: 0.5),
+          style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.muted.withValues(alpha: 0.6),
+              letterSpacing: 0.5),
         ),
         const SizedBox(height: 4),
         Text(
           value,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: color ?? AppTheme.secondary, letterSpacing: -0.5),
+          style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w900,
+              color: color ?? AppTheme.secondary,
+              letterSpacing: -0.5),
         ),
       ],
     );

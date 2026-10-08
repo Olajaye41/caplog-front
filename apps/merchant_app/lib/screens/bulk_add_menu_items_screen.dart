@@ -25,14 +25,19 @@ class _DraftItemRow {
   final TextEditingController categoryCtrl;
   final TextEditingController descCtrl;
   final TextEditingController prepMinsCtrl;
+  final TextEditingController stockCtrl;
   bool requiresPrep;
   bool isExpanded;
   String? error;
   bool isUploaded;
 
+  /// Set when the item was created but its options failed. A retry updates this item.
+  int? savedItemId;
+
   /// null means follow the merchant's acceptance setting.
   bool? requiresAcceptance;
   bool trackStock;
+  bool requiresPrescription = false;
   bool showOptions = false;
   bool variantsHaveErrors = false;
   List<MenuItemOptionGroup> groups = [];
@@ -48,7 +53,9 @@ class _DraftItemRow {
     String prepMinutes = '15',
     this.requiresAcceptance,
     this.trackStock = false,
+    String stock = '',
   })  : nameCtrl = TextEditingController(text: name),
+        stockCtrl = TextEditingController(text: stock),
         priceCtrl = TextEditingController(text: price),
         categoryCtrl = TextEditingController(text: category),
         descCtrl = TextEditingController(text: description),
@@ -62,6 +69,7 @@ class _DraftItemRow {
     categoryCtrl.dispose();
     descCtrl.dispose();
     prepMinsCtrl.dispose();
+    stockCtrl.dispose();
   }
 }
 
@@ -105,6 +113,14 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
       await provider.fetchSchema(token);
     }
     final schema = provider.schema;
+    if (schema != null && mounted) {
+      // Stock is tracked by default wherever the category has stock at all.
+      setState(() {
+        for (final r in _rows) {
+          r.trackStock = schema.variantStock != 'off';
+        }
+      });
+    }
     if (schema != null && mounted && schema.requirePrepTime) {
       setState(() {
         _schemaDefaultApplied = true;
@@ -128,6 +144,14 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     super.dispose();
   }
 
+  bool _sectionStockRequired() =>
+      context.read<ItemSchemaProvider?>()?.schemaForCategory(_selectedMerchantCategoryId)?.variantStock == 'required';
+
+  bool _stockDefault() {
+    final schema = context.read<ItemSchemaProvider?>()?.schemaForCategory(_selectedMerchantCategoryId);
+    return schema != null && schema.variantStock != 'off';
+  }
+
   void _addRow({
     String name = '',
     String price = '',
@@ -136,11 +160,14 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     bool? requiresPrep,
     String? prepMinutes,
     bool? requiresAcceptance,
-    bool trackStock = false,
+    bool? trackStock,
+    int? stockQuantity,
+    List<MenuItemOptionGroup> groups = const [],
+    List<MenuItemVariant> variants = const [],
   }) {
     final defaultCat = _defaultCategoryCtrl.text.trim();
     setState(() {
-      _rows.add(_DraftItemRow(
+      final row = _DraftItemRow(
         name: name,
         price: price,
         category: category ?? (defaultCat.isNotEmpty ? defaultCat : 'General'),
@@ -149,8 +176,15 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         prepMinutes: prepMinutes ??
             (_defaultRequiresPrep ? _defaultPrepMinsCtrl.text : '15'),
         requiresAcceptance: requiresAcceptance,
-        trackStock: trackStock,
-      ));
+        trackStock: trackStock ?? _stockDefault(),
+        stock: stockQuantity?.toString() ?? '',
+      );
+      if (groups.isNotEmpty) {
+        row.groups = groups;
+        row.variants = variants;
+        row.showOptions = true;
+      }
+      _rows.add(row);
     });
   }
 
@@ -215,6 +249,9 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         prepMinutes: sheetRow.prepMinutes > 0 ? sheetRow.prepMinutes.toString() : null,
         requiresAcceptance: sheetRow.requiresAcceptance,
         trackStock: sheetRow.trackStock,
+        stockQuantity: sheetRow.stockQuantity,
+        groups: sheetRow.groups,
+        variants: sheetRow.variants,
       );
     }
 
@@ -244,6 +281,7 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
 
   bool _validateRows() {
     bool allValid = true;
+    final stockRequired = _sectionStockRequired();
     for (int i = 0; i < _rows.length; i++) {
       final r = _rows[i];
       final name = r.nameCtrl.text.trim();
@@ -264,6 +302,12 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         }
       }
 
+      if (err == null &&
+          (r.trackStock || stockRequired) &&
+          !r.groups.any((g) => g.isVariantAxis) &&
+          int.tryParse(r.stockCtrl.text.trim()) == null) {
+        err = 'Enter the stock quantity';
+      }
       if (err == null && r.variantsHaveErrors) {
         err = 'Fix the variant stock and price errors';
       }
@@ -276,21 +320,11 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     return allValid;
   }
 
-  bool _rowCategoryNeedsExtras(String category) {
-    final provider = context.read<ItemSchemaProvider?>();
-    if (provider == null) return false;
-    final schema = provider.schema;
+  /// Whether the shop section the batch is listed under needs a photo or extra details, which bulk
+  /// add cannot collect.
+  bool _sectionNeedsExtras(ItemSchema? schema) {
     if (schema == null) return false;
-    final catName = category.toLowerCase();
-    ItemSchema? rowSchema;
-    for (final c in provider.categories) {
-      if (c.name.toLowerCase() == catName || c.slug.toLowerCase() == catName) {
-        rowSchema = c.schema;
-        break;
-      }
-    }
-    rowSchema ??= schema;
-    return rowSchema.requireItemImage || rowSchema.attributes.any((a) => a.required);
+    return schema.requireItemImage || schema.attributes.any((a) => a.required);
   }
 
   Future<void> _submitBatch() async {
@@ -332,6 +366,8 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     final api =
         widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
     final saver = MenuItemSaver(api);
+    final schema = context.read<ItemSchemaProvider?>()?.schemaForCategory(_selectedMerchantCategoryId);
+    final sectionNeedsExtras = _sectionNeedsExtras(schema);
 
     int successCount = 0;
     final List<int> failedIndices = [];
@@ -348,7 +384,7 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         _uploadStatus = 'Adding item ${i + 1} of ${_rows.length}: "$name"...';
       });
 
-      if (_rowCategoryNeedsExtras(category)) {
+      if (sectionNeedsExtras) {
         row.error = 'This category needs a photo or extra details — add via "Single Item".';
         failedIndices.add(i);
         setState(() => _uploadProgress = (i + 1) / _rows.length);
@@ -371,14 +407,19 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         if (_selectedMerchantCategoryId != null) {
           fields['merchant_category_id'] = _selectedMerchantCategoryId.toString();
         }
+        if (schema?.prescriptionFlag == true) {
+          fields['metadata[requires_prescription]'] = row.requiresPrescription ? '1' : '0';
+        }
         MenuItemSaver.applyAcceptance(fields, row.requiresAcceptance, null);
 
         await saver.save(
+          existingId: row.savedItemId,
           fields: fields,
           options: MenuItemOptions(
             groups: row.groups,
             variants: row.variants,
-            trackStock: row.trackStock,
+            trackStock: row.trackStock || _sectionStockRequired(),
+            stockQuantity: int.tryParse(row.stockCtrl.text.trim()),
             pendingImages: row.pendingImages,
           ),
         );
@@ -386,6 +427,13 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         successCount++;
         row.isUploaded = true;
         row.error = null;
+      } on MenuItemSaveIncomplete catch (e) {
+        if (!mounted) return;
+        debugPrint('Item "$name" saved but options failed: ${e.cause}');
+        row.savedItemId = e.itemId;
+        row.error = 'Saved, but its options were not: '
+            '${userMessage(e.cause, fallback: 'unknown error')}. Retry to add them.';
+        failedIndices.add(i);
       } catch (e) {
         if (!mounted) return;
         debugPrint('Failed to add item "$name": $e');
@@ -587,7 +635,8 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
                         return Padding(
                           padding: const EdgeInsets.only(top: 10),
                           child: DropdownButtonFormField<int?>(
-                            value: _selectedMerchantCategoryId,
+                            key: ValueKey('section-$_selectedMerchantCategoryId'),
+                            initialValue: _selectedMerchantCategoryId,
                             isDense: true,
                             decoration: InputDecoration(
                               labelText: 'Shop Section (all items)',
@@ -893,6 +942,8 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
   Widget _buildOptionsSection(_DraftItemRow row, ItemSchema? schema) {
     final axisGroups = row.groups.where((g) => g.isVariantAxis).toList();
     final stockAllowed = schema?.variantStock != 'off';
+    final stockRequired = schema?.variantStock == 'required';
+    final tracks = row.trackStock || stockRequired;
     final basePrice = double.tryParse(row.priceCtrl.text.trim()) ?? 0;
 
     return Column(
@@ -915,18 +966,51 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
             style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.muted),
           ),
         ),
-        if (stockAllowed)
+        if (schema?.prescriptionFlag == true)
           SwitchListTile.adaptive(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            value: row.trackStock,
-            onChanged: _isUploading ? null : (v) => setState(() => row.trackStock = v),
+            value: row.requiresPrescription,
+            onChanged: _isUploading ? null : (v) => setState(() => row.requiresPrescription = v),
+            activeTrackColor: AppTheme.primary,
+            title: Text('Requires prescription',
+                style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600)),
+            subtitle: Text(
+              row.requiresPrescription
+                  ? 'Orders with this item need a prescription review'
+                  : 'Sold without a prescription',
+              style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.muted),
+            ),
+          ),
+        if (stockAllowed || row.trackStock)
+          SwitchListTile.adaptive(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: tracks,
+            onChanged: _isUploading || stockRequired ? null : (v) => setState(() => row.trackStock = v),
             activeTrackColor: AppTheme.primary,
             title: Text('Track stock',
                 style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600)),
             subtitle: Text(
-              row.trackStock ? 'Stock is counted for each variant' : 'Stock is not counted for this item',
+              stockRequired
+                  ? 'Required for this category'
+                  : tracks
+                      ? 'Stock is counted for each variant'
+                      : 'Counts are kept and resume when tracking is turned on',
               style: GoogleFonts.inter(fontSize: 11.5, color: AppTheme.muted),
+            ),
+          ),
+        if (tracks && !row.groups.any((g) => g.isVariantAxis))
+          TextField(
+            controller: row.stockCtrl,
+            keyboardType: TextInputType.number,
+            style: GoogleFonts.inter(fontSize: 13.5),
+            decoration: InputDecoration(
+              labelText: 'Stock quantity *',
+              labelStyle: GoogleFonts.inter(fontSize: 12),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.rSm)),
             ),
           ),
         if (schema?.optionsEnabled ?? true) ...[
@@ -935,18 +1019,19 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
             initialGroups: row.groups,
             schema: schema,
             initialPendingImages: row.pendingImages,
+            variants: row.variants,
             onGroupsChanged: (g) => setState(() => row.groups = g),
             onPendingImagesChanged: (m) => row.pendingImages = m,
           ),
         ],
-        if (axisGroups.isNotEmpty && stockAllowed) ...[
+        if (axisGroups.isNotEmpty) ...[
           const SizedBox(height: 8),
           VariantStockGrid(
             axisGroups: axisGroups,
             existingVariants: row.variants,
             basePrice: basePrice,
             schema: schema,
-            trackStock: row.trackStock,
+            trackStock: tracks,
             onVariantsChanged: (v, hasErrors) => setState(() {
               row.variants = v;
               row.variantsHaveErrors = hasErrors;

@@ -27,6 +27,11 @@ class PassengerBadgeStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void decrementUnreadNotifications([int by = 1]) {
+    if (by <= 0) return;
+    setUnreadNotifications(_unreadNotifications - by);
+  }
+
   void clearUnreadNotifications() {
     if (_unreadNotifications == 0) return;
     _unreadNotifications = 0;

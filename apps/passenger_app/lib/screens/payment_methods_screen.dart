@@ -10,7 +10,8 @@ import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
 
 class PassengerPaymentMethodsScreen extends StatefulWidget {
-  const PassengerPaymentMethodsScreen({super.key});
+  final ApiClient? apiClient;
+  const PassengerPaymentMethodsScreen({super.key, this.apiClient});
 
   @override
   State<PassengerPaymentMethodsScreen> createState() =>
@@ -23,6 +24,9 @@ class _PassengerPaymentMethodsScreenState
   String? _error;
   List<Map<String, dynamic>> _methods = const [];
   String? _processingId;
+
+  ApiClient _apiClient(String? token) =>
+      widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
 
   @override
   void initState() {
@@ -43,7 +47,7 @@ class _PassengerPaymentMethodsScreenState
       });
       return;
     }
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final res = await api.get('/passenger/payments');
       if (!mounted) return;
@@ -76,11 +80,36 @@ class _PassengerPaymentMethodsScreenState
   }
 
   Future<void> _deleteMethod(String id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Payment Method?'),
+        content: const Text(
+          'Are you sure you want to delete this payment method?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: Colors.redAccent),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!mounted) return;
+
     await _performAction(
       id,
       () async {
         final token = context.read<AuthStore>().token;
-        final api = ApiClient(baseUrl: apiBase, authToken: token);
+        final api = _apiClient(token);
         final res = await api.delete('/passenger/payments/$id');
         return res;
       },
@@ -117,7 +146,7 @@ class _PassengerPaymentMethodsScreenState
 
   Future<dynamic> _post(String path, Map<String, dynamic> payload) async {
     final token = context.read<AuthStore>().token;
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     return api.post(path, payload);
   }
 
@@ -201,7 +230,7 @@ class _PassengerPaymentMethodsScreenState
         children: [
           PremiumHeader(
             title: 'Payment Methods',
-            subtitle: 'Manage how you pay for your rides securely',
+            subtitle: 'Manage how you pay for your deliveries securely',
             onBack: () => Navigator.pop(context),
             bottom: _methods.any((m) => m['is_default'] == true)
                 ? GradientCard(
@@ -268,7 +297,9 @@ class _PassengerPaymentMethodsScreenState
                                 index: _methods.indexOf(method),
                                 child: _ModernPaymentCard(
                                   method: method,
-                                  processing: _processingId == method['id'],
+                                  processing: _processingId != null &&
+                                      _processingId ==
+                                          method['id']?.toString(),
                                   onSetDefault: () => _setDefault(method['id'].toString()),
                                   onDelete: () => _deleteMethod(method['id'].toString()),
                                 ),

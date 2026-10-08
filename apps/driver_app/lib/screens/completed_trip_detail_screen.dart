@@ -1,16 +1,27 @@
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../api_config.dart';
+import '../widgets/rate_customer_sheet.dart';
 import 'package:core/ui_primitives.dart';
 
-class DriverCompletedTripDetailScreen extends StatelessWidget {
-  const DriverCompletedTripDetailScreen({super.key});
+class RiderCompletedTripDetailScreen extends StatefulWidget {
+  const RiderCompletedTripDetailScreen({super.key});
+
+  @override
+  State<RiderCompletedTripDetailScreen> createState() =>
+      _RiderCompletedTripDetailScreenState();
+}
+
+class _RiderCompletedTripDetailScreenState
+    extends State<RiderCompletedTripDetailScreen> {
+  int? _localCustomerRating;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +36,7 @@ class DriverCompletedTripDetailScreen extends StatelessWidget {
     final recipient = _string(ride, 'recipient_name');
     final recipientPhone = _string(ride, 'recipient_phone');
     final fare = _double(ride, 'total') ?? _double(ride, 'fare') ?? 0;
-    final idLabel = 'Trip #${ride['id'] ?? '--'}';
+    final idLabel = 'Delivery #${ride['id'] ?? '--'}';
     final status = _string(ride, 'status', 'completed');
     final completedAt = _parseDate(ride['completed_at']) ??
         _parseDate(ride['updated_at']) ??
@@ -37,6 +48,7 @@ class DriverCompletedTripDetailScreen extends StatelessWidget {
     final passengerPhone = _resolvePassengerContact(ride, passenger);
     final photoUrl =
         _resolveMediaUrl(_resolveDeliveryPhotoUrl(ride));
+    final ratingValue = _localCustomerRating ?? ride['customer_rating'];
 
     return ResponsiveScaffold(
       appBar: AppBar(
@@ -97,7 +109,7 @@ class DriverCompletedTripDetailScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             _Section(
-              title: 'Passenger',
+              title: 'Customer',
               children: [
                 _InfoRow(
                   label: 'Name',
@@ -107,6 +119,36 @@ class DriverCompletedTripDetailScreen extends StatelessWidget {
                   label: 'Contact',
                   value: passengerPhone,
                 ),
+                if (ratingValue != null) ...[
+                  const SizedBox(height: 8),
+                  _InfoRow(
+                    label: 'Your rating',
+                    value: '★ $ratingValue / 5',
+                  ),
+                ] else ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.star_outline_rounded, size: 18),
+                      label: const Text('Rate Customer'),
+                      onPressed: () async {
+                        final rideId = _int(ride, 'id');
+                        if (rideId != null) {
+                          final rated = await RateCustomerSheet.show(
+                            context,
+                            rideId: rideId,
+                          );
+                          if (rated == true && mounted) {
+                            setState(() {
+                              _localCustomerRating = 5;
+                            });
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -206,7 +248,7 @@ class SupportReason {
   final String label;
 }
 
-const List<SupportReason> _driverSupportReasons = [
+const List<SupportReason> _riderSupportReasons = [
   SupportReason('pickup_issue', 'Pickup issue'),
   SupportReason('dropoff_issue', 'Drop-off issue'),
   SupportReason('recipient_unreachable', 'Recipient unreachable'),
@@ -271,7 +313,12 @@ class _SupportTicketSheetState extends State<_SupportTicketSheet> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Unable to submit ticket: $err'),
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to submit ticket. Please try again.',
+            ),
+          ),
         ),
       );
     } finally {
@@ -298,7 +345,7 @@ class _SupportTicketSheetState extends State<_SupportTicketSheet> {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: _driverSupportReasons.map((reason) {
+            children: _riderSupportReasons.map((reason) {
               final selected = reason == _selectedReason;
               return ChoiceChip(
                 label: Text(reason.label),
@@ -599,6 +646,13 @@ String _string(Map<String, dynamic> data, String key, [String fallback = '--']) 
   return value.toString();
 }
 
+int? _int(Map<String, dynamic> data, String key) {
+  final value = data[key];
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
 double? _double(Map<String, dynamic> data, String key) {
   final value = data[key];
   if (value is num) return value.toDouble();
@@ -630,7 +684,7 @@ String _resolvePassengerName(
           'name',
         ],
       ) ??
-      'Passenger';
+      'Customer';
 }
 
 String _resolvePassengerContact(

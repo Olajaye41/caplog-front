@@ -1,20 +1,22 @@
 import 'package:core/auth_store.dart';
 import 'package:core/api_client.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
+import 'package:core/app_update/ota_update_info_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
-class DriverMenuScreen extends StatefulWidget {
-  const DriverMenuScreen({super.key});
+class RiderMenuScreen extends StatefulWidget {
+  const RiderMenuScreen({super.key});
 
   @override
-  State<DriverMenuScreen> createState() => _DriverMenuScreenState();
+  State<RiderMenuScreen> createState() => _RiderMenuScreenState();
 }
 
-class _DriverMenuScreenState extends State<DriverMenuScreen> {
+class _RiderMenuScreenState extends State<RiderMenuScreen> {
   int? _totalTrips;
   bool _loadingTrips = false;
   String? _tripsError;
@@ -60,7 +62,7 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _tripsError = err.toString();
+        _tripsError = userMessage(err, fallback: 'Unable to load trip summary right now.');
         _loadingTrips = false;
       });
     }
@@ -72,14 +74,14 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
     final user = auth.user ?? {};
     final profile = safeMap(user['profile']);
     final avatarUrl = _resolveAvatarUrl({...user, ...profile});
-    final driver = safeMap(user['driver']);
-    final vehicles = (driver['vehicles'] as List?) ?? const [];
+    final rider = safeMap(user['driver']);
+    final vehicles = (rider['vehicles'] as List?) ?? const [];
     final vehicle = vehicles.isNotEmpty ? safeMap(vehicles.first) : <String, dynamic>{};
 
-    final rating = (driver['rating'] is num)
-        ? (driver['rating'] as num).toStringAsFixed(1)
-        : '5.0';
-    final trips = (_totalTrips ?? _readInt(driver['trips_count']) ?? 0).toString();
+    final rating = (rider['rating'] is num && (rider['rating'] as num) > 0)
+        ? (rider['rating'] as num).toStringAsFixed(1)
+        : 'New';
+    final trips = (_totalTrips ?? _readInt(rider['trips_count']) ?? 0).toString();
 
     return ResponsiveScaffold(
       body: Column(
@@ -89,7 +91,7 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
             subtitle: 'Manage your account and view activity',
             onBack: () => Navigator.pop(context),
             bottom: _ProfileSummary(
-              name: profile['full_name']?.toString() ?? user['name']?.toString() ?? 'Driver',
+              name: profile['full_name']?.toString() ?? user['name']?.toString() ?? 'Rider',
               rating: rating,
               trips: trips,
               avatarUrl: avatarUrl,
@@ -109,7 +111,7 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 16),
                     child: Text(
-                      'Trips update failed: $_tripsError',
+                      'Deliveries update failed: $_tripsError',
                       style: const TextStyle(color: Colors.redAccent, fontSize: 12),
                     ),
                   ),
@@ -158,14 +160,14 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
                     ),
                     _MenuTile(
                       icon: Icons.history_rounded,
-                      title: 'Trip History',
-                      subtitle: 'View all your completed trips',
+                      title: 'Delivery History',
+                      subtitle: 'View all your completed deliveries',
                       onTap: () => Navigator.pushNamed(context, '/history'),
                     ),
                     _MenuTile(
                       icon: Icons.star_rounded,
                       title: 'Ratings & Reviews',
-                      subtitle: 'See passenger feedback',
+                      subtitle: 'See customer feedback',
                       onTap: () => Navigator.pushNamed(context, '/ratings'),
                     ),
                     _MenuTile(
@@ -217,9 +219,10 @@ class _DriverMenuScreenState extends State<DriverMenuScreen> {
                 ),
                 const SizedBox(height: 16),
                 const Center(
-                  child: Text(
-                    'Caplog Driver v1.1.6',
-                    style: TextStyle(color: AppTheme.muted, fontSize: 13, fontWeight: FontWeight.w500),
+                  child: OtaUpdateInfoWidget(
+                    appName: 'Caplog Rider',
+                    fallbackVersion: 'v1.1.6',
+                    appKey: 'driver',
                   ),
                 ),
               ],
@@ -324,7 +327,7 @@ class _ProfileSummary extends StatelessWidget {
                       children: [
                         _Badge(icon: Icons.stars_rounded, label: rating, color: AppTheme.accent),
                         const SizedBox(width: 10),
-                        _Badge(icon: Icons.delivery_dining_rounded, label: '$trips trips', color: Colors.white),
+                        _Badge(icon: Icons.delivery_dining_rounded, label: '$trips deliveries', color: Colors.white),
                       ],
                     ),
                   ],

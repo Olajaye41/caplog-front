@@ -10,6 +10,7 @@ import 'package:core/call_state.dart';
 import 'package:core/screens/contact_screens.dart';
 import 'package:core/screens/incoming_call_popup.dart';
 import 'package:core/services/ringtone_service.dart';
+import 'package:core/user_message.dart';
 import 'package:core/voice/voice_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -24,10 +25,10 @@ import 'package:core/utils/fcm_utils.dart';
 import 'firebase_options.dart';
 import 'routes.dart';
 import 'services/location_broadcast_service.dart';
-import 'services/driver_badge_store.dart';
+import 'services/rider_badge_store.dart';
 import 'providers/incoming_offer_notifier.dart';
 
-final GlobalKey<NavigatorState> _driverNavigatorKey =
+final GlobalKey<NavigatorState> _riderNavigatorKey =
     GlobalKey<NavigatorState>();
 RemoteMessage? _initialRemoteMessage;
 String? _initialLocalNotificationPayload;
@@ -61,7 +62,7 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: authStore),
-        ChangeNotifierProvider(create: (_) => DriverBadgeStore()),
+        ChangeNotifierProvider(create: (_) => RiderBadgeStore()),
         ChangeNotifierProxyProvider<AuthStore, IncomingCallNotifier>(
           create: (_) => IncomingCallNotifier(),
           update: (_, auth, notifier) {
@@ -76,13 +77,18 @@ Future<void> main() async {
           lazy: false, // Force eager initialization
           update: (_, auth, service) {
             service ??= LocationBroadcastService();
-            service.updateAuth(auth.token);
+            final rider = safeMap(auth.user?['driver']);
+            final isActive = rider['active'] == true;
+            service.updateState(
+              token: auth.token,
+              isActive: isActive,
+            );
             return service;
           },
         ),
         ChangeNotifierProvider(create: (_) => IncomingOfferNotifier()),
       ],
-      child: const DriverRoot(),
+      child: const RiderRoot(),
     ),
   );
   _processInitialLaunchActions();
@@ -99,17 +105,45 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 final FlutterLocalNotificationsPlugin _localNotifications =
     FlutterLocalNotificationsPlugin();
 
-Future<void> ensureNotificationPermission() async {
-  try {
-    final status = await Permission.notification.status;
-    if (status.isDenied) {
-      await Permission.notification.request();
-    } else if (status.isPermanentlyDenied) {
-      debugPrint('Notification permission permanently denied.');
-    }
-  } catch (e) {
-    debugPrint('Error checking notification permission: $e');
+Map<String, dynamic>? _pendingInitialNotification;
+
+void _consumePendingInitialNotification() {
+  final pending = _pendingInitialNotification;
+  _pendingInitialNotification = null;
+  if (pending != null) {
+    _routeNotification(pending);
   }
+}
+
+class _AppRouteObserver extends NavigatorObserver {
+  final VoidCallback onMainRouteReady;
+  _AppRouteObserver({required this.onMainRouteReady});
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    final name = route.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    final name = newRoute?.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+}
+
+Future<void> ensureNotificationPermission() async {
+  await FcmUtils.requestNotificationPermissions();
 }
 
 Future<void> initLocalNotifications() async {
@@ -136,8 +170,8 @@ Future<void> initLocalNotifications() async {
 
   const channel = AndroidNotificationChannel(
     _defaultNotificationChannelId,
-    'Driver Notifications',
-    description: 'Ride offers, updates, and alerts',
+    'Rider Notifications',
+    description: 'Delivery offers, updates, and alerts',
     importance: Importance.max,
     playSound: true,
     enableVibration: true,
@@ -151,7 +185,7 @@ Future<void> initLocalNotifications() async {
 
   const rideRequestChannel = AndroidNotificationChannel(
     _rideRequestNotificationChannelId,
-    'Ride Requests',
+    'Delivery Requests',
     description: 'New delivery request alerts',
     importance: Importance.max,
     playSound: true,
@@ -233,23 +267,24 @@ Future<bool> _initFirebase() async {
   }
 }
 
-class DriverRoot extends StatefulWidget {
-  const DriverRoot({super.key});
+class RiderRoot extends StatefulWidget {
+  const RiderRoot({super.key});
 
   @override
-  State<DriverRoot> createState() => _DriverRootState();
+  State<RiderRoot> createState() => _RiderRootState();
 }
 
-class _DriverRootState extends State<DriverRoot> {
+class _RiderRootState extends State<RiderRoot> {
   bool? _wasLoggedIn;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final auth = context.watch<AuthStore>();
-    // Re-register FCM token whenever the driver freshly logs in
+    // Re-register FCM token & request notification permissions whenever freshly logged in
     if (_wasLoggedIn != true && auth.isLoggedIn) {
       unawaited(FcmUtils.registerToken());
+      unawaited(FcmUtils.requestNotificationPermissions());
     }
     _wasLoggedIn = auth.isLoggedIn;
   }
@@ -261,14 +296,14 @@ class _DriverRootState extends State<DriverRoot> {
     // Redirect to login ONLY if they were previously logged in and just logged out
     if (_wasLoggedIn == true && !auth.isLoggedIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _driverNavigatorKey.currentState
+        _riderNavigatorKey.currentState
             ?.pushNamedAndRemoveUntil('/login', (route) => false);
       });
     }
     _wasLoggedIn = auth.isLoggedIn;
 
     return MaterialApp(
-      title: 'Driver',
+      title: 'Rider',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme().copyWith(
         scaffoldBackgroundColor: AppTheme.surfaceSubtle,
@@ -282,7 +317,10 @@ class _DriverRootState extends State<DriverRoot> {
         ),
       ),
       routes: appRoutes,
-      navigatorKey: _driverNavigatorKey,
+      navigatorKey: _riderNavigatorKey,
+      navigatorObservers: [
+        _AppRouteObserver(onMainRouteReady: _consumePendingInitialNotification),
+      ],
       initialRoute: '/splash',
       builder: (context, child) {
         final incomingCall = context.watch<IncomingCallNotifier>().incomingCall;
@@ -294,9 +332,9 @@ class _DriverRootState extends State<DriverRoot> {
                 child: IncomingCallPopup(
                   call: incomingCall,
                   onAccept: () =>
-                      _acceptDriverIncomingCall(context, incomingCall),
+                      _acceptRiderIncomingCall(context, incomingCall),
                   onDecline: () =>
-                      _declineDriverIncomingCall(context, incomingCall),
+                      _declineRiderIncomingCall(context, incomingCall),
                 ),
               ),
           ],
@@ -306,11 +344,12 @@ class _DriverRootState extends State<DriverRoot> {
   }
 }
 
-Future<void> _acceptDriverIncomingCall(
+Future<void> _acceptRiderIncomingCall(
     BuildContext context, IncomingCallData incomingCall) async {
+  RingtoneService.stop();
   context.read<IncomingCallNotifier>().dismiss();
-  await _requestDriverCallToken(context, incomingCall);
-  final navigator = _driverNavigatorKey.currentState;
+  await _requestRiderCallToken(context, incomingCall);
+  final navigator = _riderNavigatorKey.currentState;
   if (navigator == null) return;
   navigator.push(
     MaterialPageRoute(
@@ -327,7 +366,7 @@ Future<void> _acceptDriverIncomingCall(
   );
 }
 
-void _declineDriverIncomingCall(
+void _declineRiderIncomingCall(
     BuildContext context, IncomingCallData incomingCall) {
   context.read<IncomingCallNotifier>().dismiss();
   unawaited(VoiceService.instance.hangUp());
@@ -360,7 +399,7 @@ Future<void> _postCallUpdate(
   }
 }
 
-Future<void> _requestDriverCallToken(
+Future<void> _requestRiderCallToken(
     BuildContext context, IncomingCallData incomingCall) async {
   final messenger = ScaffoldMessenger.of(context);
   final token = context.read<AuthStore>().token;
@@ -395,28 +434,35 @@ Future<void> _requestDriverCallToken(
     );
   } catch (error) {
     messenger.showSnackBar(
-      SnackBar(content: Text('Unable to join call: $error')),
+      SnackBar(
+        content: Text(
+          userMessage(error, fallback: 'Unable to join call. Please try again.'),
+        ),
+      ),
     );
   }
 }
 
 void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final data = safeMap(message.data);
+  final ctx = _riderNavigatorKey.currentContext;
 
   if (data['type'] == 'incoming_call') {
     RingtoneService.start();
-    final notifier =
-        _driverNavigatorKey.currentContext?.read<IncomingCallNotifier>();
-    notifier?.handlePush(data);
+    if (ctx != null) {
+      final notifier = ctx.read<IncomingCallNotifier>();
+      notifier.handlePush(data);
+    }
   }
 
   if (data['type'] == 'call_canceled' ||
       data['type'] == 'call_ended' ||
       data['type'] == 'call_declined') {
     RingtoneService.stop();
-    final notifier =
-        _driverNavigatorKey.currentContext?.read<IncomingCallNotifier>();
-    notifier?.dismiss();
+    if (ctx != null) {
+      final notifier = ctx.read<IncomingCallNotifier>();
+      notifier.dismiss();
+    }
     return;
   }
 
@@ -428,15 +474,15 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
     } else {
       RingtoneService.stop();
     }
-    final notifier =
-        _driverNavigatorKey.currentContext?.read<IncomingOfferNotifier>();
-    notifier?.handlePush(data);
+    if (ctx != null) {
+      final notifier = ctx.read<IncomingOfferNotifier>();
+      notifier.handlePush(data);
+    }
   }
 
-  if (!userInitiated) {
-    final badgeStore =
-        _driverNavigatorKey.currentContext?.read<DriverBadgeStore>();
-    badgeStore?.incrementUnreadNotifications();
+  if (!userInitiated && ctx != null) {
+    final badgeStore = ctx.read<RiderBadgeStore>();
+    badgeStore.incrementUnreadNotifications();
   }
   if (userInitiated) {
     _routeNotification(safeMap(data));
@@ -447,8 +493,12 @@ Future<void> _showForegroundNotification(RemoteMessage message) async {
   if (kIsWeb) return;
   final notification = message.notification;
   final details = _notificationDetailsFor(message);
+  final id = (notification?.hashCode ??
+          message.messageId?.hashCode ??
+          DateTime.now().millisecondsSinceEpoch) &
+      0x7FFFFFFF;
   await _localNotifications.show(
-    id: notification.hashCode,
+    id: id,
     title: notification?.title ?? message.data['title'],
     body: notification?.body ?? message.data['body'],
     notificationDetails: details,
@@ -468,13 +518,13 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
   final androidChannelName = isIncomingCall
       ? 'Incoming Calls'
       : isRideOffer
-          ? 'Ride Requests'
-          : 'Driver Notifications';
+          ? 'Delivery Requests'
+          : 'Rider Notifications';
   final androidChannelDescription = isIncomingCall
       ? 'Voice call ringing alerts'
       : isRideOffer
           ? 'New delivery request alerts'
-          : 'Ride offers, updates, and alerts';
+          : 'Delivery offers, updates, and alerts';
   return NotificationDetails(
     android: AndroidNotificationDetails(
       androidChannelId,
@@ -512,18 +562,18 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
 }
 
 void _processInitialLaunchActions() {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    final initialRemote = _initialRemoteMessage;
-    final initialPayload = _initialLocalNotificationPayload;
-    _initialRemoteMessage = null;
-    _initialLocalNotificationPayload = null;
-    if (initialRemote != null) {
-      _handlePush(initialRemote);
-    }
-    if (initialPayload != null) {
-      _handleLocalNotificationPayload(initialPayload);
-    }
-  });
+  final initialRemote = _initialRemoteMessage;
+  final initialPayload = _initialLocalNotificationPayload;
+  _initialRemoteMessage = null;
+  _initialLocalNotificationPayload = null;
+  if (initialRemote != null) {
+    _pendingInitialNotification = safeMap(initialRemote.data);
+  } else if (initialPayload != null) {
+    try {
+      final decoded = jsonDecode(initialPayload);
+      _pendingInitialNotification = safeMap(decoded);
+    } catch (_) {}
+  }
 }
 
 void _onLocalNotificationResponse(NotificationResponse response) {
@@ -535,7 +585,13 @@ void _onLocalNotificationResponse(NotificationResponse response) {
 void _handleLocalNotificationPayload(String payload) {
   try {
     final decoded = jsonDecode(payload);
-    _routeNotification(safeMap(decoded));
+    final data = safeMap(decoded);
+    final navigator = _riderNavigatorKey.currentState;
+    if (navigator == null) {
+      _pendingInitialNotification = data;
+    } else {
+      _routeNotification(data);
+    }
   } catch (_) {
     // Ignore malformed payloads
   }
@@ -544,8 +600,17 @@ void _handleLocalNotificationPayload(String payload) {
 enum _NotificationTarget { chat, ride, wallet, notifications }
 
 void _routeNotification(Map<String, dynamic> data) {
-  final navigator = _driverNavigatorKey.currentState;
-  if (navigator == null) return;
+  final navigator = _riderNavigatorKey.currentState;
+  if (navigator == null) {
+    _pendingInitialNotification = data;
+    return;
+  }
+  final ctx = _riderNavigatorKey.currentContext;
+  final auth = ctx?.read<AuthStore>();
+  if (auth != null && !auth.isLoggedIn) {
+    navigator.pushNamedAndRemoveUntil('/login', (route) => false);
+    return;
+  }
   if (data['type']?.toString() == 'ride_offer') {
     navigator.pushNamed('/dashboard', arguments: data);
     return;
@@ -556,15 +621,15 @@ void _routeNotification(Map<String, dynamic> data) {
     if (rideId != null) {
       final peerName = _readString(data['sender_name']) ??
           _readString(data['passenger_name']) ??
-          'Passenger';
+          'Customer';
       navigator.push(
         MaterialPageRoute(
           builder: (_) => MessagingScreen(
             rideId: rideId,
             role: 'driver',
             peerName: peerName,
-            peerTitle: data['peer_title']?.toString() ?? 'Your Passenger',
-            onSendMessage: (message) => _sendDriverMessage(rideId, message),
+            peerTitle: data['peer_title']?.toString() ?? 'Your Customer',
+            onSendMessage: (message) => _sendRiderMessage(rideId, message),
           ),
         ),
       );
@@ -588,8 +653,8 @@ void _routeNotification(Map<String, dynamic> data) {
   navigator.pushNamed('/notifications');
 }
 
-Future<void> _sendDriverMessage(String rideId, String message) async {
-  final ctx = _driverNavigatorKey.currentContext;
+Future<void> _sendRiderMessage(String rideId, String message) async {
+  final ctx = _riderNavigatorKey.currentContext;
   if (ctx == null) return;
   final token = ctx.read<AuthStore>().token;
   if (token == null) return;

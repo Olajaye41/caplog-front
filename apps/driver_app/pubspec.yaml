@@ -31,6 +31,7 @@ dependencies:
   provider: ^6.0.5
   core:
     path: ../../packages/core
+  flutter_secure_storage: ^9.2.2
   geolocator: ^14.0.2
   flutter_map: ^8.3.0
   shared_preferences: ^2.2.3
@@ -49,14 +50,19 @@ dependencies:
   sign_in_with_apple: ^7.0.1
   flutter_dotenv: ^6.0.1
   flutter_tts: ^4.2.5
+  mobile_scanner: ^6.0.4
+  shorebird_code_push: ^2.0.7
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+  encrypt: ^5.0.3
+  pointycastle: ^3.9.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  google_fonts: ^8.1.0
   flutter_launcher_icons: ^0.14.4
   flutter_native_splash: ^2.4.1
 
@@ -81,6 +87,8 @@ flutter:
     - .env
     - Caplog-Logo-V1.png
     - Caplog-Logomark2.png
+    - assets/images/
+    - shorebird.yaml
 
 flutter_launcher_icons:
   android: true

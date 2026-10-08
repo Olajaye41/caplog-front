@@ -14,11 +14,13 @@ import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
 import 'package:core/marketplace_widgets.dart';
 import 'package:core/utils/error_message.dart';
+import 'package:core/utils/money.dart';
 import 'package:core/auth_store.dart';
 
 import '../api_config.dart';
 import '../providers/order_state_notifier.dart';
 import '../providers/cart_notifier.dart';
+import '../widgets/item_details_sheet.dart';
 
 enum MarketplaceSort { nearest, topRated, fastest }
 
@@ -48,7 +50,9 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
   double _lat = 6.5244;
   double _lng = 3.3792;
   String _selectedCategory = 'All';
+  int? _selectedCategoryId;
   List<String> _categories = ['All'];
+  final Map<String, int> _categoryIdByName = {};
   MarketplaceSort _sortBy = MarketplaceSort.nearest;
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
@@ -73,16 +77,21 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
       _initializedFromArgs = true;
       final args = ModalRoute.of(context)?.settings.arguments;
       String? initialCat;
+      int? initialCatId;
       if (args is String && args.trim().isNotEmpty) {
         initialCat = args.trim();
       } else if (args is Map) {
         initialCat = args['category']?.toString().trim();
+        initialCatId = int.tryParse(args['category_id']?.toString() ?? '');
       }
       if (initialCat != null && initialCat.isNotEmpty) {
         _selectedCategory = initialCat;
         if (!_categories.contains(_selectedCategory)) {
           _categories.add(_selectedCategory);
         }
+      }
+      if (initialCatId != null) {
+        _selectedCategoryId = initialCatId;
       }
     }
   }
@@ -158,6 +167,8 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
         rawList = merchantsField;
       } else if (merchantsField is Map && merchantsField['data'] is List) {
         rawList = merchantsField['data'] as List;
+      } else if (merchantsField is Map) {
+        rawList = merchantsField.values.whereType<Map>().toList();
       } else if (response['data'] is List) {
         rawList = response['data'] as List;
       } else {
@@ -184,13 +195,18 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
 
 
       List<String> loadedCats = ['All'];
+      final Map<String, int> catIdMap = {};
+
       if (response['categories'] is List) {
-        final cats = (response['categories'] as List)
-            .map((c) => c is Map ? c['name']?.toString().trim() : c?.toString().trim())
-            .whereType<String>()
-            .where((name) => name.isNotEmpty && name.toLowerCase() != 'null')
-            .toList();
-        loadedCats.addAll(cats);
+        for (final c in (response['categories'] as List)) {
+          final name = (c is Map ? c['name']?.toString().trim() : c?.toString().trim()) ?? '';
+          if (name.isEmpty || name.toLowerCase() == 'null') continue;
+          if (!loadedCats.any((s) => s.toLowerCase() == name.toLowerCase())) {
+            loadedCats.add(name);
+          }
+          final id = c is Map ? int.tryParse(c['id']?.toString() ?? '') : null;
+          if (id != null) catIdMap[name.toLowerCase()] = id;
+        }
       } else {
         final unique = loaded
             .map((m) => m.categoryName.trim())
@@ -198,12 +214,8 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
             .toSet()
             .toList();
         loadedCats.addAll(unique);
-      }
-
-      for (final it in loadedItems) {
-        final cat = it.category?.trim();
-        if (cat != null && cat.isNotEmpty && !loadedCats.any((c) => c.toLowerCase() == cat.toLowerCase())) {
-          loadedCats.add(cat);
+        for (final m in loaded) {
+          if (m.categoryId != null) catIdMap[m.categoryName.trim().toLowerCase()] = m.categoryId!;
         }
       }
 
@@ -215,6 +227,13 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
         _merchants = loaded;
         _trendingItems = loadedItems;
         _categories = loadedCats;
+        _categoryIdByName
+          ..clear()
+          ..addAll(catIdMap);
+        // Resolve ID for the current selection if not yet set.
+        if (_selectedCategoryId == null && _selectedCategory != 'All') {
+          _selectedCategoryId = catIdMap[_selectedCategory.trim().toLowerCase()];
+        }
       });
     } catch (e) {
       debugPrint('Fetch merchants error: $e');
@@ -235,6 +254,9 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
       final bool matchCat;
       if (_selectedCategory == 'All') {
         matchCat = true;
+      } else if (_selectedCategoryId != null) {
+        // ID-based: merchant's category list must include the selected ID.
+        matchCat = merchant != null && merchant.categoryIds.contains(_selectedCategoryId);
       } else if (itemCat == sel || merchCat == sel) {
         matchCat = true;
       } else if (sel.contains('groc') && (itemCat.contains('groc') || merchCat.contains('groc'))) {
@@ -351,7 +373,7 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                         ),
                       ),
                       Text(
-                        '₦${cart.total.toStringAsFixed(0)}',
+                        formatNaira(cart.total),
                         style: GoogleFonts.inter(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
@@ -374,9 +396,14 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
             slivers: [
               if (!embedded) _buildHeader(),
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                  child: _buildSearchBar(),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 800),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                      child: _buildSearchBar(),
+                    ),
+                  ),
                 ),
               ),
               // Promo slider (always shown when not searching)
@@ -395,9 +422,12 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                           tagline: 'NEW ARRIVAL\nCOLLECTIONS',
                           icon: Icons.local_offer_rounded,
                           onTap: () {
-                            // If there are merchants, focus first category or merchant
                             if (_categories.length > 1) {
-                              setState(() => _selectedCategory = _categories[1]);
+                              final cat = _categories[1];
+                              setState(() {
+                                _selectedCategory = cat;
+                                _selectedCategoryId = _categoryIdByName[cat.trim().toLowerCase()];
+                              });
                             }
                           },
                         ),
@@ -428,7 +458,12 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                               (c) => c.toLowerCase().contains('groc'),
                               orElse: () => 'All',
                             );
-                            setState(() => _selectedCategory = groceryCat);
+                            setState(() {
+                              _selectedCategory = groceryCat;
+                              _selectedCategoryId = groceryCat == 'All'
+                                  ? null
+                                  : _categoryIdByName[groceryCat.trim().toLowerCase()];
+                            });
                           },
                         ),
                       ],
@@ -484,13 +519,33 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
               else if (_error != null)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: NetworkErrorNotice(
-                      message: _error!,
-                      onRetry: _fetchMerchants,
-                      onSignIn: isAuthError(_error)
-                          ? () => Navigator.pushNamed(context, '/login')
-                          : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 600),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: Colors.grey.shade300),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.04),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          padding: const EdgeInsets.all(8),
+                          child: NetworkErrorNotice(
+                            message: _error!,
+                            onRetry: _fetchMerchants,
+                            onSignIn: isAuthError(_error)
+                                ? () => Navigator.pushNamed(context, '/login')
+                                : null,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 )
@@ -680,7 +735,7 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                               ),
                             ),
                             Text(
-                              'Track order • ₦${order.total.toStringAsFixed(0)}',
+                              'Track order • ${formatNaira(order.total)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.inter(
@@ -734,7 +789,12 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
               borderRadius: BorderRadius.circular(20),
             ),
             onSelected: (val) {
-              if (val) setState(() => _selectedCategory = cat);
+              if (val) {
+                setState(() {
+                  _selectedCategory = cat;
+                  _selectedCategoryId = cat == 'All' ? null : _categoryIdByName[cat.trim().toLowerCase()];
+                });
+              }
             },
           );
         },
@@ -817,10 +877,12 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
     final merchant = _merchantMap[item.merchantId];
     final merchantName = merchant?.businessName ?? item.merchantName ?? 'Vendor';
     final categoryName = item.category ?? merchant?.categoryName ?? item.merchantCategory ?? '';
+    final isSoldOut = !item.isAvailable ||
+        (item.trackStock && item.stockLeft != null && item.stockLeft == 0);
 
     return Semantics(
       button: true,
-      label: '${item.name}, ₦${item.price.toStringAsFixed(0)}, $merchantName, $categoryName. Tap to view details.',
+      label: '${item.name}, ${formatNaira(item.price)}, $merchantName, $categoryName. Tap to view details.',
       child: GestureDetector(
         onTap: () => _showItemDetailSheet(item),
         child: Container(
@@ -933,7 +995,7 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            '₦${item.price.toStringAsFixed(0)}',
+                            formatNaira(item.price),
                             style: GoogleFonts.inter(
                               fontSize: 13,
                               fontWeight: FontWeight.w800,
@@ -941,54 +1003,54 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
                             ),
                           ),
                           GestureDetector(
-                            onTap: () {
-                              if (!item.isAvailable) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Item is currently unavailable')),
-                                );
-                                return;
-                              }
-                              HapticFeedback.selectionClick();
-                              if (cart != null) {
-                                cart.addItem(item, merchantName);
-                                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('Added ${item.name} to cart'),
-                                    duration: const Duration(seconds: 2),
-                                    action: SnackBarAction(
-                                      label: 'View Cart',
-                                      textColor: Colors.white,
-                                      onPressed: () => Navigator.pushNamed(context, '/checkout'),
-                                    ),
-                                  ),
-                                );
-                              }
-                            },
+                            onTap: isSoldOut
+                                ? null
+                                : () {
+                                    if (item.hasOptions) {
+                                      _showFullItemDetailSheet(item, merchantName);
+                                      return;
+                                    }
+                                    HapticFeedback.selectionClick();
+                                    if (cart != null) {
+                                      cart.addItem(item, merchantName);
+                                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('Added ${item.name} to cart'),
+                                          duration: const Duration(seconds: 2),
+                                          action: SnackBarAction(
+                                            label: 'View Cart',
+                                            textColor: Colors.white,
+                                            onPressed: () => Navigator.pushNamed(context, '/checkout'),
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
-                                color: AppTheme.primarySoft,
+                                color: isSoldOut ? AppTheme.surfaceVariant : AppTheme.primarySoft,
                                 borderRadius: BorderRadius.circular(14),
                                 border: Border.all(
-                                  color: AppTheme.primary.withValues(alpha: 0.3),
+                                  color: isSoldOut ? AppTheme.border : AppTheme.primary.withValues(alpha: 0.3),
                                 ),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.add_rounded,
                                     size: 14,
-                                    color: AppTheme.primary,
+                                    color: isSoldOut ? AppTheme.muted : AppTheme.primary,
                                   ),
                                   const SizedBox(width: 2),
                                   Text(
-                                    'Add',
+                                    isSoldOut ? 'Sold out' : 'Add',
                                     style: GoogleFonts.inter(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
-                                      color: AppTheme.primary,
+                                      color: isSoldOut ? AppTheme.muted : AppTheme.primary,
                                     ),
                                   ),
                                 ],
@@ -1033,6 +1095,11 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
     final merchant = _merchantMap[item.merchantId];
     final merchantName = merchant?.businessName ?? item.merchantName ?? 'Vendor';
 
+    if (item.hasOptions) {
+      _showFullItemDetailSheet(item, merchantName);
+      return;
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1065,6 +1132,17 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
     );
   }
 
+  void _showFullItemDetailSheet(MenuItem item, String merchantName) async {
+    final cart = context.read<CartNotifier?>();
+    final selection = await ItemDetailsSheet.show(
+      context,
+      item: item,
+      merchantName: merchantName,
+    );
+    if (selection != null && mounted && cart != null) {
+      cart.addSelection(selection, merchantName);
+    }
+  }
 
   Widget _buildShimmerGrid() {
     return SliverPadding(
@@ -1118,40 +1196,13 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
 
   Widget _buildEmptyState() {
     return SliverToBoxAdapter(
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.shopping_bag_outlined,
-                size: 64,
-                color: AppTheme.muted.withValues(alpha: 0.4),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'No items found',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.text,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _searchQuery.isNotEmpty
-                    ? 'Try searching for something else.'
-                    : 'There are no trending items in this category right now.',
-                textAlign: TextAlign.center,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: AppTheme.muted,
-                ),
-              ),
-            ],
-          ),
-        ),
+      child: EmptyStateWidget(
+        icon: Icons.shopping_bag_outlined,
+        iconColor: AppTheme.muted,
+        title: 'No items found',
+        subtitle: _searchQuery.isNotEmpty
+            ? 'Try searching for something else.'
+            : 'There are no trending items in this category right now.',
       ),
     );
   }
@@ -1179,6 +1230,10 @@ class _MarketplaceItemDetailSheetState extends State<_MarketplaceItemDetailSheet
   Widget build(BuildContext context) {
     final item = widget.item;
     final total = item.price * _quantity;
+    final isSoldOut = !item.isAvailable ||
+        (item.trackStock && item.stockLeft != null && item.stockLeft == 0);
+    final maxQuantity =
+        (item.trackStock && item.stockLeft != null) ? item.stockLeft! : null;
 
     return Container(
       decoration: const BoxDecoration(
@@ -1262,7 +1317,7 @@ class _MarketplaceItemDetailSheetState extends State<_MarketplaceItemDetailSheet
           ),
           const SizedBox(height: 8),
           Text(
-            '₦${item.price.toStringAsFixed(0)}',
+            formatNaira(item.price),
             style: GoogleFonts.inter(
               fontSize: 18,
               fontWeight: FontWeight.w800,
@@ -1310,10 +1365,12 @@ class _MarketplaceItemDetailSheetState extends State<_MarketplaceItemDetailSheet
                     ),
                     IconButton(
                       icon: const Icon(Icons.add_rounded, size: 18),
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _quantity++);
-                      },
+                      onPressed: (maxQuantity == null || _quantity < maxQuantity)
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _quantity++);
+                            }
+                          : null,
                     ),
                   ],
                 ),
@@ -1323,7 +1380,7 @@ class _MarketplaceItemDetailSheetState extends State<_MarketplaceItemDetailSheet
                 child: SizedBox(
                   height: 48,
                   child: ElevatedButton(
-                    onPressed: () => widget.onAddToCart(_quantity),
+                    onPressed: isSoldOut ? null : () => widget.onAddToCart(_quantity),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.primary,
                       foregroundColor: Colors.white,
@@ -1333,7 +1390,7 @@ class _MarketplaceItemDetailSheetState extends State<_MarketplaceItemDetailSheet
                       elevation: 0,
                     ),
                     child: Text(
-                      'Add to Cart • ₦${total.toStringAsFixed(0)}',
+                      isSoldOut ? 'Sold out' : 'Add to Cart • ${formatNaira(total)}',
                       style: GoogleFonts.inter(
                         fontWeight: FontWeight.w700,
                         fontSize: 14,

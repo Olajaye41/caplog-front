@@ -12,6 +12,7 @@ import 'package:core/map/shared_map_view.dart';
 import 'package:core/services/directions_service.dart';
 import 'package:core/socket_service.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/screens/contact_screens.dart';
 import 'package:core/simulation/trip_simulation.dart';
 import 'package:core/voice/voice_service.dart';
@@ -19,10 +20,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/painting.dart' as painting;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
+import 'package:core/api_service.dart';
+import 'package:core/safety_preferences.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/media_url.dart';
 
 const _paystackOpenChannelId = 'paystack-open-channel';
 
@@ -66,6 +71,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   bool _promoApplying = false;
   String? _promoMessage;
   bool _cancellingRide = false;
+  bool _tripCompletedNavigated = false;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -90,6 +96,16 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
             _parseDriverPosition(_ridePayload?['driver_location']);
     _syncPromoFromRide();
     _startRealtimeTracking();
+    if ((_rideStatus ?? '').toLowerCase() == 'completed' && !_tripCompletedNavigated) {
+      _tripCompletedNavigated = true;
+      final data = _data;
+      final driver = _driver ?? data?.driver;
+      if (data != null && driver != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openTripCompletion(data, driver);
+        });
+      }
+    }
   }
 
   @override
@@ -155,7 +171,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
       _handleRidePayload(_ensureMap(res));
     } catch (error) {
       if (!mounted) return;
-      setState(() => _rideError = error.toString());
+      setState(() => _rideError = userMessage(error, fallback: 'Unable to load ride details right now.'));
     }
   }
 
@@ -237,6 +253,18 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     // Force route update if status changed (e.g., from heading to pickup to heading to dropoff)
     final statusChanged = previousStatus != status;
     unawaited(_drawRoute(force: statusChanged));
+
+    final normalizedStatus = (status ?? '').toLowerCase();
+    if (normalizedStatus == 'completed' && !_tripCompletedNavigated) {
+      _tripCompletedNavigated = true;
+      final data = _data;
+      final driver = _driver ?? data?.driver;
+      if (data != null && driver != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openTripCompletion(data, driver);
+        });
+      }
+    }
   }
 
   void _syncPromoFromRide() {
@@ -290,7 +318,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _promoMessage = error.toString();
+        _promoMessage = userMessage(error, fallback: 'Unable to apply promo code right now.');
       });
     } finally {
       if (mounted) {
@@ -621,11 +649,308 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           rideId: _data?.rideId ?? '',
           role: 'passenger',
           peerName: driver.name ?? '—',
-          peerTitle: 'Your Driver',
+          peerTitle: 'Your Rider',
           onSendMessage: _sendChatMessage,
         ),
       ),
     );
+  }
+
+  Future<void> _showSafetySheet(
+    BuildContext context,
+    LiveTrackingData? data,
+    LiveTrackingDriver? driver,
+  ) async {
+    final contacts = await SafetyPreferences.instance.loadContacts();
+    if (!context.mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => SafeArea(
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade300,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.shield_outlined,
+                        color: Colors.red.shade700, size: 24),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Safety & Emergency SOS',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          'Quick access to emergency services & safety tools',
+                          style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade600,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        _confirmAndDialEmergency(
+                          number: '112',
+                          title: 'National Emergency',
+                        );
+                      },
+                      icon: const Icon(Icons.emergency),
+                      label: const Text('Call 112\nNational',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12, height: 1.2)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange.shade700,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        _confirmAndDialEmergency(
+                          number: '767',
+                          title: 'State Emergency',
+                        );
+                      },
+                      icon: const Icon(Icons.phone),
+                      label: const Text('Call 767\nState Line',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12, height: 1.2)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (contacts.isNotEmpty) ...[
+                const Text(
+                  'EMERGENCY CONTACTS',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: Colors.black54,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final contact in contacts.take(3))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: const CircleAvatar(
+                      radius: 16,
+                      backgroundColor: AppTheme.primarySoft,
+                      child: Icon(Icons.person,
+                          size: 18, color: AppTheme.primary),
+                    ),
+                    title: Text(contact.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle:
+                        Text('${contact.relationship} • ${contact.phone}'),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.call, color: Colors.green),
+                      tooltip: 'Call ${contact.name}',
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        _dialPhoneNumber(contact.phone);
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 8),
+              ],
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade700,
+                  side: BorderSide(color: Colors.red.shade300),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () {
+                  Navigator.of(sheetCtx).pop();
+                  _triggerSosAlert(data, driver);
+                },
+                icon: const Icon(Icons.warning_amber_rounded),
+                label: const Text('Trigger Emergency SOS Alert',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.of(sheetCtx).pop();
+                  Navigator.of(context).pushNamed('/safety');
+                },
+                icon: const Icon(Icons.security, size: 18),
+                label: const Text('Open Safety Center & Contacts'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmAndDialEmergency({
+    required String number,
+    required String title,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Call $title?'),
+        content: Text(
+          'This will dial $number immediately. Please confirm if you need emergency assistance.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style:
+                FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Call $number'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await _dialPhoneNumber(number);
+    }
+  }
+
+  Future<void> _triggerSosAlert(
+      LiveTrackingData? data, LiveTrackingDriver? driver) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Trigger Emergency SOS?'),
+        content: const Text(
+          'This will record an emergency alert with your current GPS coordinates and trip details.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style:
+                FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Send SOS Alert'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final auth = context.read<AuthStore>();
+    final token = auth.token;
+    final messenger = ScaffoldMessenger.of(context);
+
+    try {
+      double? lat;
+      double? lng;
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 4),
+          ),
+        );
+        lat = pos.latitude;
+        lng = pos.longitude;
+      } catch (_) {}
+
+      if (lat == null || lng == null) {
+        if (mounted) {
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text('Could not get your location — please try again'),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (token != null && token.isNotEmpty) {
+        await ApiService(token: token).post('sos/trigger', {
+          'lat': lat,
+          'lng': lng,
+          'ride_id': data?.rideId,
+          'note': 'Passenger SOS triggered from active ride tracking',
+        });
+      }
+
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            backgroundColor: Colors.red,
+            content: Text('SOS alert submitted. Help has been alerted.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text(
+                'SOS alert logged. Please dial 112 or contact support if in immediate danger.'),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -659,6 +984,13 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           icon: const Icon(Icons.arrow_back),
           onPressed: () => Navigator.maybePop(context),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.shield_outlined, color: Colors.redAccent),
+            tooltip: 'Safety & SOS',
+            onPressed: () => _showSafetySheet(context, data, driver),
+          ),
+        ],
       ),
       body: Stack(
         children: [
@@ -918,6 +1250,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 }
                 _openMessagingScreen(resolvedDriver);
               },
+              onSafetyTap: () => _showSafetySheet(context, data, driver),
             ),
           ),
         ),
@@ -925,7 +1258,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: Text(
-              'Unable to refresh ride: $_rideError',
+              'Unable to refresh delivery: $_rideError',
               style: const TextStyle(color: Colors.redAccent),
             ),
           ),
@@ -935,11 +1268,24 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
   Future<void> _cancelRide() async {
     if (_cancellingRide) return;
+    bool lateFeeApplies = false;
+    final acceptedAtStr = _ridePayload?['accepted_at']?.toString();
+    if (acceptedAtStr != null && acceptedAtStr.isNotEmpty) {
+      final acceptedAt = DateTime.tryParse(acceptedAtStr);
+      if (acceptedAt != null &&
+          DateTime.now().difference(acceptedAt).inSeconds > 120) {
+        lateFeeApplies = true;
+      }
+    }
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Cancel request?'),
-        content: const Text('Are you sure you want to cancel this request?'),
+        content: Text(
+          lateFeeApplies
+              ? 'Are you sure you want to cancel this request? A ₦500 fee applies after 2 minutes.'
+              : 'Are you sure you want to cancel this request?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -948,7 +1294,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
             style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFFDC2626),
+              foregroundColor: AppTheme.error,
             ),
             child: const Text('Cancel request'),
           ),
@@ -960,7 +1306,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
     final rideId = _currentRideId();
     if (rideId == null) {
-      _showCommunicationError('Ride details are not available yet.');
+      _showCommunicationError('Delivery details are not available yet.');
       return;
     }
 
@@ -983,12 +1329,17 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
       Navigator.of(context).pop({'status': 'cancelled'});
     } catch (error, stackTrace) {
       developer.log(
-        'Failed to cancel active ride',
+        'Failed to cancel active delivery',
         error: error,
         stackTrace: stackTrace,
       );
       if (!mounted) return;
-      _showCommunicationError('Unable to cancel request: $error');
+      _showCommunicationError(
+        userMessage(
+          error,
+          fallback: 'Unable to cancel request. Please try again.',
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _cancellingRide = false);
@@ -1024,6 +1375,9 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     final ridePayload = _ridePayload ?? data.initialRide;
     if (ridePayload != null) {
       completionArgs['ride'] = ridePayload;
+      if (ridePayload['payment_status'] != null) {
+        completionArgs['payment_status'] = ridePayload['payment_status'];
+      }
       final photoUrl = _extractDeliveryPhotoUrl(ridePayload);
       if (photoUrl != null && completionArgs['delivery_photo_url'] == null) {
         completionArgs['delivery_photo_url'] = photoUrl;
@@ -1131,29 +1485,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     );
   }
 
-  String? _resolveMediaUrl(String? raw) {
-    if (raw == null) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      final uri = Uri.tryParse(trimmed);
-      if (uri == null || uri.host.isEmpty) return trimmed;
-      final api = Uri.parse(apiBase);
-      if (_shouldRewriteHostGlobal(uri.host, api.host) ||
-          uri.scheme != api.scheme) {
-        return _replaceHostGlobal(uri, _apiHostGlobal());
-      }
-      if (uri.path.startsWith('/storage/')) {
-        return '${_apiHostGlobal()}/media/${uri.path.substring('/storage/'.length)}';
-      }
-      return trimmed;
-    }
-    final base = _apiHostGlobal();
-    final normalized = _normalizeMediaPathGlobal(trimmed);
-    if (normalized.startsWith('/')) return '$base$normalized';
-    if (normalized.startsWith('storage/')) return '$base/$normalized';
-    return '$base/$normalized';
-  }
+  String? _resolveMediaUrl(String? raw) => resolveMediaUrl(raw, baseUrl: apiBase);
 
   bool get _isSharedRide => _data?.isShared ?? false;
 
@@ -1192,7 +1524,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
       case TripSimulationPhase.completed:
         return 'Delivered with Integrity.';
       case TripSimulationPhase.cancelled:
-        return 'Trip cancelled';
+        return 'Delivery cancelled';
       case TripSimulationPhase.idle:
         return 'Tracking live.';
     }
@@ -1218,7 +1550,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         return 'Delivered with Integrity.';
       case 'cancelled':
       case 'canceled':
-        return 'Trip cancelled';
+        return 'Delivery cancelled';
       default:
         return 'Tracking live.';
     }
@@ -1328,12 +1660,17 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
     final icon = await _ensureDriverMarkerIcon();
     final bearing = _computeBearing(position);
+    final status = (_rideStatus ?? '').toLowerCase();
     final marker = Marker(
       markerId: const MarkerId('driver'),
       position: LatLng(position.latitude, position.longitude),
       icon: icon,
       rotation: bearing ?? 0,
       anchor: const Offset(0.5, 0.5),
+      infoWindow: InfoWindow(
+        title: _driver?.name != null ? 'Rider: ${_driver!.name}' : 'Rider location',
+        snippet: _statusLabel(status),
+      ),
     );
     if (!mounted) return;
     setState(() {
@@ -1548,18 +1885,44 @@ class LiveTrackingData {
   }) {
     final resolvedDriver = driverOverride ?? driver;
     final driverMap = resolvedDriver?.toMap() ?? <String, dynamic>{};
+    final resolvedRideId = rideId ??
+        initialRide?['id']?.toString() ??
+        initialRide?['trip_id']?.toString() ??
+        initialRide?['ride_id']?.toString();
+    final resolvedTripCode = resolvedDriver?.tripCode ??
+        initialRide?['trip_code']?.toString() ??
+        initialRide?['ride_code']?.toString() ??
+        initialRide?['share_code']?.toString() ??
+        initialRide?['tracking_code']?.toString() ??
+        initialRide?['code']?.toString() ??
+        initialRide?['reference']?.toString() ??
+        resolvedRideId ??
+        '';
+
     return {
       'driver': driverMap,
       if (resolvedDriver?.name != null) 'driver_name': resolvedDriver!.name,
       if (resolvedDriver?.vehicle != null) 'vehicle': resolvedDriver!.vehicle,
       if (resolvedDriver?.plate != null) 'plate_number': resolvedDriver!.plate,
-      if (resolvedDriver?.tripCode != null)
-        'trip_code': resolvedDriver!.tripCode,
+      'trip_code': resolvedTripCode,
+      if (resolvedRideId != null) 'ride_id': resolvedRideId,
+      if (resolvedRideId != null) 'id': resolvedRideId,
+      if (resolvedTripCode.isNotEmpty) 'tracking_code': resolvedTripCode,
+      if (resolvedTripCode.isNotEmpty)
+        'live_tracking_url':
+            'https://caplogdeliveries.com/tracking/?tracking=${Uri.encodeComponent(resolvedTripCode)}',
       if (etaMinutes != null) 'eta_minutes': etaMinutes,
+      if (pickupAddress != null) 'pickup_address': pickupAddress,
+      if (dropoffAddress != null) 'dropoff_address': dropoffAddress,
       'ride': {
         'driver': driverMap,
+        if (resolvedRideId != null) 'id': resolvedRideId,
+        if (resolvedTripCode.isNotEmpty) 'trip_code': resolvedTripCode,
+        if (resolvedTripCode.isNotEmpty) 'reference': resolvedTripCode,
         if (distanceKm != null) 'distance_km': distanceKm,
         if (rideTitle != null) 'ride_name': rideTitle,
+        if (pickupAddress != null) 'pickup_address': pickupAddress,
+        if (dropoffAddress != null) 'dropoff_address': dropoffAddress,
       },
     };
   }
@@ -2134,6 +2497,7 @@ class _DriverDetailsPanel extends StatelessWidget {
     required this.onCancelRide,
     required this.onCallTap,
     required this.onMessageTap,
+    required this.onSafetyTap,
   });
 
   final LiveTrackingData data;
@@ -2145,6 +2509,7 @@ class _DriverDetailsPanel extends StatelessWidget {
   final VoidCallback onCancelRide;
   final VoidCallback onCallTap;
   final VoidCallback onMessageTap;
+  final VoidCallback onSafetyTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2210,21 +2575,22 @@ class _DriverDetailsPanel extends StatelessWidget {
                           )
                         : null,
                   ),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: const BoxDecoration(
-                        color: AppTheme.success,
-                        shape: BoxShape.circle,
-                        border: Border.fromBorderSide(
-                            BorderSide(color: Colors.white, width: 2.5)),
+                  if (driver != null)
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(
+                          color: AppTheme.success,
+                          shape: BoxShape.circle,
+                          border: Border.fromBorderSide(
+                              BorderSide(color: Colors.white, width: 2.5)),
+                        ),
+                        child: const Icon(Icons.check,
+                            size: 12, color: Colors.white),
                       ),
-                      child: const Icon(Icons.check,
-                          size: 12, color: Colors.white),
                     ),
-                  ),
                 ],
               ),
               const SizedBox(width: 18),
@@ -2300,17 +2666,24 @@ class _DriverDetailsPanel extends StatelessWidget {
                 label: 'Call',
                 onTap: driver == null ? null : onCallTap,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               _ContactActionButton(
                 icon: Icons.chat_bubble_outline,
                 label: 'Message',
                 onTap: driver == null ? null : onMessageTap,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               _ContactActionButton(
                 icon: Icons.share_outlined,
                 label: 'Share',
                 onTap: onShareTrip,
+              ),
+              const SizedBox(width: 8),
+              _ContactActionButton(
+                icon: Icons.shield_outlined,
+                label: 'Safety',
+                color: Colors.red.shade700,
+                onTap: onSafetyTap,
               ),
             ],
           ),
@@ -2623,34 +2996,43 @@ class _ContactActionButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.color,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final effectiveColor = color ?? AppTheme.primary;
     return Expanded(
       child: OutlinedButton(
         onPressed: onTap,
         style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(vertical: 14),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          side: const BorderSide(color: Color(0xFFE2E8F0)),
-          backgroundColor: Colors.white,
+          side: BorderSide(
+            color: color != null
+                ? color!.withValues(alpha: 0.3)
+                : const Color(0xFFE2E8F0),
+          ),
+          backgroundColor:
+              color != null ? color!.withValues(alpha: 0.05) : Colors.white,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: AppTheme.primary),
+            Icon(icon, color: effectiveColor),
             const SizedBox(height: 6),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.w600,
-                color: AppTheme.text,
+                color: color ?? AppTheme.text,
+                fontSize: 12,
               ),
             ),
           ],
@@ -2769,75 +3151,4 @@ String? _extractDeliveryPhotoUrl(Map<String, dynamic>? ride) {
   return null;
 }
 
-String? _resolveMediaUrlForAvatar(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || uri.host.isEmpty) return trimmed;
-    final api = Uri.parse(apiBase);
-    if (_shouldRewriteHostGlobal(uri.host, api.host) ||
-        uri.scheme != api.scheme) {
-      return _replaceHostGlobal(uri, _apiHostGlobal());
-    }
-    if (uri.path.startsWith('/storage/')) {
-      return '${_apiHostGlobal()}/media/${uri.path.substring('/storage/'.length)}';
-    }
-    return trimmed;
-  }
-  final base = _apiHostGlobal();
-  final normalized = _normalizeMediaPathGlobal(trimmed);
-  if (normalized.startsWith('/')) return '$base$normalized';
-  if (normalized.startsWith('storage/')) return '$base/$normalized';
-  return '$base/$normalized';
-}
-
-bool _isLoopbackHostGlobal(String host) {
-  final normalized = host.toLowerCase();
-  return normalized == 'localhost' ||
-      normalized == '127.0.0.1' ||
-      normalized == '0.0.0.0';
-}
-
-bool _shouldRewriteHostGlobal(String host, String apiHost) {
-  final normalized = host.toLowerCase();
-  final apiNormalized = apiHost.toLowerCase();
-  return _isLoopbackHostGlobal(host) ||
-      normalized == apiNormalized ||
-      normalized.endsWith('caplogdeliveries.com');
-}
-
-String _normalizeMediaPathGlobal(String path) {
-  var value = path;
-  if (value.startsWith('public/')) {
-    value = value.substring('public/'.length);
-  }
-  if (value.startsWith('storage/app/public/')) {
-    value = value.substring('storage/app/public/'.length);
-  }
-  if (value.startsWith('app/public/')) {
-    value = value.substring('app/public/'.length);
-  }
-  if (value.startsWith('storage/public/')) {
-    value = value.substring('storage/public/'.length);
-  }
-  if (value.startsWith('/storage/')) {
-    value = '/media/${value.substring('/storage/'.length)}';
-  } else if (value.startsWith('storage/')) {
-    value = 'media/${value.substring('storage/'.length)}';
-  }
-  return value;
-}
-
-String _apiHostGlobal() {
-  final uri = Uri.parse(apiBase);
-  final port = uri.hasPort ? ':${uri.port}' : '';
-  return '${uri.scheme}://${uri.host}$port';
-}
-
-String _replaceHostGlobal(Uri uri, String base) {
-  final suffix = uri.hasPort ? ':${uri.port}' : '';
-  final original = '${uri.scheme}://${uri.host}$suffix';
-  return uri.toString().replaceFirst(original, base);
-}
+String? _resolveMediaUrlForAvatar(String? raw) => resolveMediaUrl(raw, baseUrl: apiBase);

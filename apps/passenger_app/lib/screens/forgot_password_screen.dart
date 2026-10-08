@@ -1,5 +1,5 @@
 import 'package:core/api_client.dart';
-import 'package:core/api_exception.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
@@ -14,7 +14,8 @@ class ForgotPasswordScreen extends StatefulWidget {
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
 }
 
-class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
+class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _phoneCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
@@ -27,12 +28,36 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
   bool _codeSent = false;
+  String _channel = 'whatsapp';
   int _resendCountdown = 0;
   Timer? _countdownTimer;
+  late AnimationController _animationController;
+  late Animation<double> _fadeAnimation;
+  late Animation<Offset> _slideAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _animationController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeOut),
+    );
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.3),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeOut),
+    );
+    _animationController.forward();
+  }
 
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _animationController.dispose();
     _phoneCtrl.dispose();
     _codeCtrl.dispose();
     _passwordCtrl.dispose();
@@ -58,8 +83,28 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     });
   }
 
+  @visibleForTesting
+  void changePhoneNumber() {
+    setState(() {
+      _codeSent = false;
+      _codeCtrl.clear();
+      _passwordCtrl.clear();
+      _confirmPasswordCtrl.clear();
+      _countdownTimer?.cancel();
+      _resendCountdown = 0;
+      _error = null;
+      _success = null;
+    });
+  }
 
-  Future<void> _requestOtp({bool isResend = false}) async {
+  @visibleForTesting
+  void setCodeSentForTesting(bool value) {
+    setState(() {
+      _codeSent = value;
+    });
+  }
+
+  Future<void> _requestOtp({bool isResend = false, String? channel}) async {
     if (!isResend && !_formKey.currentState!.validate()) return;
 
     setState(() {
@@ -68,24 +113,25 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       _success = null;
     });
 
-    const channel = 'sms';
+    final targetChannel = channel ?? _channel;
     try {
       final api = ApiClient(baseUrl: apiBase);
-      await api.post('/auth/forgot-password/request-otp', {
+      await api.post('/auth/forgot-password/request', {
         'phone': _phoneCtrl.text.trim(),
-        'channel': channel,
+        'channel': targetChannel,
         'role': 'passenger',
       });
 
       if (!mounted) return;
       setState(() {
+        _channel = targetChannel;
         _codeSent = true;
-        _success = 'Reset code sent successfully! Check your $channel.';
+        _success = 'Reset code sent successfully via ${targetChannel == 'whatsapp' ? 'WhatsApp' : 'SMS'}!';
       });
       _startCountdown();
     } catch (err) {
       if (!mounted) return;
-      final errorMessage = err is ApiException ? err.message : err.toString();
+      final errorMessage = userMessage(err);
       setState(() {
         _error = errorMessage;
       });
@@ -185,7 +231,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       );
     } catch (err) {
       if (!mounted) return;
-      final errorMessage = err is ApiException ? err.message : err.toString();
+      final errorMessage = userMessage(err);
       setState(() {
         _error = errorMessage;
       });
@@ -199,107 +245,46 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     return ResponsiveScaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: AppTheme.text),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFE8F6EC),
-              Colors.white,
-              Color(0xFFF3FBDD),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 10),
-                  // 3D Lock/Security Image
-                  Center(
-                    child: Image.network(
-                      'https://cdn3d.iconscout.com/3d/premium/thumb/security-lock-3d-icon-download-in-png-blend-fbx-gltf-file-formats--padlock-password-protection-safety-pack-user-interface-icons-7233482.png',
-                      width: 160,
-                      height: 160,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) {
-                        // Fallback to icon if image fails to load
-                        return Container(
-                          width: 100,
-                          height: 100,
-                          decoration: BoxDecoration(
-                            color: AppTheme.primary.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: const Icon(
-                            Icons.lock_reset,
-                            size: 50,
-                            color: AppTheme.primary,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    'Forgot Password?',
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.text,
-                        ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _codeSent
-                        ? 'Enter the verification code and your new password'
-                        : 'No worries! Enter your phone number and we\'ll send you a reset code',
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color: AppTheme.muted,
-                        ),
-                  ),
-                  const SizedBox(height: 48),
-                  // Form Card
-                  Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(24),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.05),
-                          blurRadius: 20,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
+      fullBleed: true,
+      body: AuthHeroScaffold(
+        fadeAnimation: _fadeAnimation,
+        slideAnimation: _slideAnimation,
+        onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
+        heroTitle: _codeSent ? 'Reset your\npassword' : 'Forgot\npassword?',
+        heroSubtitle: _codeSent
+            ? 'Enter the verification code and your new password.'
+            : 'No worries! Enter your phone number and we\'ll send you a reset code.',
+        formCard: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
                         // Phone Input
                         TextFormField(
                           controller: _phoneCtrl,
                           keyboardType: TextInputType.phone,
-                          enabled: !_codeSent,
+                          readOnly: _codeSent,
                           style: const TextStyle(fontSize: 16),
                           decoration: InputDecoration(
                             labelText: 'Phone number',
                             hintText: '0801 234 5678',
                             prefixIcon: const Icon(Icons.phone_outlined),
+                            suffixIcon: _codeSent
+                                ? TextButton(
+                                    onPressed: _loading ? null : changePhoneNumber,
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                                    ),
+                                    child: const Text(
+                                      'Change',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14,
+                                        color: AppTheme.primary,
+                                      ),
+                                    ),
+                                  )
+                                : null,
                             filled: true,
                             fillColor: _codeSent ? Colors.grey[100] : AppTheme.bg,
                             border: OutlineInputBorder(
@@ -488,6 +473,106 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             },
                           ),
                         ],
+                        if (!_codeSent) ...[
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: InkWell(
+                                  onTap: () => setState(() => _channel = 'whatsapp'),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                    decoration: BoxDecoration(
+                                      color: _channel == 'whatsapp'
+                                          ? const Color(0xFF25D366).withValues(alpha: 0.12)
+                                          : Colors.grey.withValues(alpha: 0.08),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: _channel == 'whatsapp'
+                                            ? const Color(0xFF25D366)
+                                            : Colors.transparent,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.chat_bubble_outline,
+                                          size: 18,
+                                          color: _channel == 'whatsapp'
+                                              ? const Color(0xFF25D366)
+                                              : Colors.grey[700],
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'WhatsApp',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: _channel == 'whatsapp'
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: _channel == 'whatsapp'
+                                                ? const Color(0xFF075E54)
+                                                : Colors.grey[700],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: InkWell(
+                                  onTap: () => setState(() => _channel = 'sms'),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                    decoration: BoxDecoration(
+                                      color: _channel == 'sms'
+                                          ? AppTheme.primary.withValues(alpha: 0.12)
+                                          : Colors.grey.withValues(alpha: 0.08),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: _channel == 'sms'
+                                            ? AppTheme.primary
+                                            : Colors.transparent,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.sms_outlined,
+                                          size: 18,
+                                          color: _channel == 'sms'
+                                              ? AppTheme.primary
+                                              : Colors.grey[700],
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'SMS',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: _channel == 'sms'
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: _channel == 'sms'
+                                                ? AppTheme.primary
+                                                : Colors.grey[700],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 24),
                         // Submit Button
                         SizedBox(
@@ -524,14 +609,47 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         ),
                         if (_codeSent && _resendCountdown == 0) ...[
                           const SizedBox(height: 16),
-                          TextButton(
-                            onPressed: _loading ? null : () => _requestOtp(isResend: true),
-                            child: const Text(
-                              'Resend Code',
-                              style: TextStyle(
-                                color: AppTheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          Center(
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 12,
+                              runSpacing: 6,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: _loading
+                                      ? null
+                                      : () => _requestOtp(isResend: true, channel: 'whatsapp'),
+                                  icon: const Icon(
+                                    Icons.chat_bubble_outline,
+                                    size: 16,
+                                    color: Color(0xFF25D366),
+                                  ),
+                                  label: const Text(
+                                    'Resend via WhatsApp',
+                                    style: TextStyle(
+                                      color: Color(0xFF075E54),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: _loading
+                                      ? null
+                                      : () => _requestOtp(isResend: true, channel: 'sms'),
+                                  icon: const Icon(
+                                    Icons.sms_outlined,
+                                    size: 16,
+                                    color: AppTheme.primary,
+                                  ),
+                                  label: const Text(
+                                    'Resend via SMS',
+                                    style: TextStyle(
+                                      color: AppTheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -604,35 +722,33 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
-                  // Back to Login
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Text(
-                        'Remember your password? ',
-                        style: TextStyle(color: AppTheme.muted),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                        ),
-                        child: const Text(
-                          'Sign in',
-                          style: TextStyle(
-                            color: AppTheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+        footer: [
+          const SizedBox(height: 24),
+          // Back to Login
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                'Remember your password? ',
+                style: TextStyle(color: AppTheme.muted),
               ),
-            ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+                child: const Text(
+                  'Sign in',
+                  style: TextStyle(
+                    color: AppTheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ),
+          const SizedBox(height: 24),
+        ],
       ),
     );
   }

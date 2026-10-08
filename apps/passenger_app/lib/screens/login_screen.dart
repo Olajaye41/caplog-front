@@ -1,14 +1,13 @@
 import 'package:core/api_client.dart';
-import 'package:core/api_exception.dart';
-import 'package:core/google_sign_in_config.dart';
 import 'package:core/logging/flutter_logger.dart';
+import 'package:core/social_auth.dart';
 import 'package:core/theme.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:flutter/material.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
 
-import 'package:google_sign_in/google_sign_in.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:provider/provider.dart';
@@ -29,11 +28,12 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
   bool _loading = false;
   String? _error;
   bool _obscurePassword = true;
+  String _channel = 'whatsapp';
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  final GoogleSignIn _googleSignIn = createGoogleSignIn();
+  final SocialAuthService _socialAuthService = SocialAuthService();
 
   @override
   void initState() {
@@ -96,7 +96,7 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
         stackTrace: stack,
       );
       if (!mounted) return;
-      final errorMessage = err is ApiException ? err.message : err.toString();
+      final errorMessage = userMessage(err);
       setState(() {
         _error = errorMessage;
       });
@@ -119,7 +119,7 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
     if (!_formKey.currentState!.validate()) return;
     final isValid = await _checkCredentials();
     if (!isValid) return;
-    await _sendOtp('sms');
+    await _sendOtp(_channel);
   }
 
   Future<bool> _checkCredentials() async {
@@ -135,6 +135,7 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
       await api.post('/auth/login/check', {
         'phone': phone,
         'password': password,
+        'role': 'passenger',
       });
       return true;
     } catch (err, stack) {
@@ -146,7 +147,8 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
         },
         stackTrace: stack,
       );
-      final errorMessage = err is ApiException ? err.message : err.toString();
+      final errorMessage = userMessage(err);
+      if (!mounted) return false;
       setState(() {
         _error = errorMessage;
       });
@@ -168,88 +170,13 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
   @override
   Widget build(BuildContext context) {
     return ResponsiveScaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFE8F6EC),
-              Colors.white,
-              Color(0xFFF3FBDD),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: FadeTransition(
-            opacity: _fadeAnimation,
-            child: SlideTransition(
-              position: _slideAnimation,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SizedBox(height: 20),
-                    // 3D Delivery Image
-                    Center(
-                      child: Image.network(
-                        'https://cdn3d.iconscout.com/3d/premium/thumb/delivery-bike-3d-icon-download-in-png-blend-fbx-gltf-file-formats--scooter-fast-shipping-logistics-pack-transportation-icons-7235504.png',
-                        width: 180,
-                        height: 180,
-                        fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) {
-                          // Fallback to icon if image fails to load
-                          return Container(
-                            width: 120,
-                            height: 120,
-                            decoration: BoxDecoration(
-                              color: AppTheme.primary.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: const Icon(
-                              Icons.delivery_dining,
-                              size: 60,
-                              color: AppTheme.primary,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      'Welcome back!',
-                      style:
-                          Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.text,
-                              ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Sign in to continue your delivery journey',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            color: AppTheme.muted,
-                          ),
-                    ),
-                    const SizedBox(height: 48),
-                    // Form Card
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.05),
-                            blurRadius: 20,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
-                      ),
-                      child: Form(
+      fullBleed: true,
+      body: AuthHeroScaffold(
+        fadeAnimation: _fadeAnimation,
+        slideAnimation: _slideAnimation,
+        heroTitle: 'Welcome\nback! 👋',
+        heroSubtitle: 'Deliveries & shopping — all in one app.',
+        formCard: Form(
                         key: _formKey,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -351,8 +278,8 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                                 if (value == null || value.isEmpty) {
                                   return 'Enter your password';
                                 }
-                                if (value.length < 4) {
-                                  return 'Password must be at least 4 characters';
+                                if (value.length < 6) {
+                                  return 'Password must be at least 6 characters';
                                 }
                                 return null;
                               },
@@ -380,6 +307,119 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                                   ),
                                 ),
                               ),
+                            ),
+                             const SizedBox(height: 16),
+                            // Verification Code Delivery Channel
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Send verification code via',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.grey[700],
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () => setState(() => _channel = 'whatsapp'),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: _channel == 'whatsapp'
+                                                ? const Color(0xFF25D366).withValues(alpha: 0.12)
+                                                : Colors.grey.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: _channel == 'whatsapp'
+                                                  ? const Color(0xFF25D366)
+                                                  : Colors.transparent,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(
+                                                Icons.chat_bubble_outline,
+                                                size: 18,
+                                                color: _channel == 'whatsapp'
+                                                    ? const Color(0xFF25D366)
+                                                    : Colors.grey[700],
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                'WhatsApp',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: _channel == 'whatsapp'
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: _channel == 'whatsapp'
+                                                      ? const Color(0xFF075E54)
+                                                      : Colors.grey[700],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () => setState(() => _channel = 'sms'),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: _channel == 'sms'
+                                                ? AppTheme.primary.withValues(alpha: 0.12)
+                                                : Colors.grey.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: _channel == 'sms'
+                                                  ? AppTheme.primary
+                                                  : Colors.transparent,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(
+                                                Icons.sms_outlined,
+                                                size: 18,
+                                                color: _channel == 'sms'
+                                                    ? AppTheme.primary
+                                                    : Colors.grey[700],
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                'SMS',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: _channel == 'sms'
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: _channel == 'sms'
+                                                      ? AppTheme.primary
+                                                      : Colors.grey[700],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 24),
                             // Sign In Button
@@ -453,7 +493,8 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                                   child: Text(
                                     'OR',
                                     style: TextStyle(
-                                      color: AppTheme.muted.withOpacity(0.5),
+                                      color:
+                                          AppTheme.muted.withValues(alpha: 0.5),
                                       fontWeight: FontWeight.w600,
                                       fontSize: 12,
                                     ),
@@ -469,8 +510,8 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                                 if (kIsWeb || Platform.isAndroid)
                                   Expanded(
                                     child: _buildSocialButton(
-                                      icon: Image.network(
-                                        'https://cdn1.iconfinder.com/data/icons/google-s-logo/150/Google_Icons-09-512.png',
+                                      icon: Image.asset(
+                                        'assets/images/google_logo.png',
                                         width: 24,
                                         height: 24,
                                         errorBuilder:
@@ -482,7 +523,8 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                                       onTap: () => _handleSocialLogin('google'),
                                     ),
                                   ),
-                                if (kIsWeb || Platform.isIOS) ...[
+                                if (SocialAuthService
+                                    .isAppleAvailableOnCurrentPlatform) ...[
                                   if (kIsWeb || Platform.isAndroid)
                                     const SizedBox(width: 16),
                                   Expanded(
@@ -499,65 +541,62 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                           ],
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 32),
-                    // Sign Up Link
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Text(
-                          'Don\'t have an account? ',
-                          style: TextStyle(color: AppTheme.muted),
+        footer: [
+          const SizedBox(height: 32),
+          // Sign Up Link
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text(
+                'Don\'t have an account? ',
+                style: TextStyle(color: AppTheme.muted),
+              ),
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () => Navigator.pushReplacementNamed(
+                          context,
+                          '/register',
                         ),
-                        TextButton(
-                          onPressed: _loading
-                              ? null
-                              : () => Navigator.pushReplacementNamed(
-                                    context,
-                                    '/register',
-                                  ),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                          ),
-                          child: const Text(
-                            'Register now',
-                            style: TextStyle(
-                              color: AppTheme.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    TextButton(
-                      onPressed: () => Navigator.pushNamed(context, '/terms'),
-                      child: Text(
-                        'Terms & Privacy Policy',
-                        style: TextStyle(
-                          color: AppTheme.muted.withValues(alpha: 0.7),
-                          fontSize: 13,
-                          decoration: TextDecoration.underline,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.pushNamed(context, '/help'),
-                      child: Text(
-                        'Help & Support',
-                        style: TextStyle(
-                          color: AppTheme.muted.withValues(alpha: 0.7),
-                          fontSize: 13,
-                          decoration: TextDecoration.underline,
-                        ),
-                      ),
-                    ),
-                  ],
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
                 ),
+                child: const Text(
+                  'Register now',
+                  style: TextStyle(
+                    color: AppTheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextButton(
+            onPressed: () => Navigator.pushNamed(context, '/terms'),
+            child: Text(
+              'Terms & Privacy Policy',
+              style: TextStyle(
+                color: AppTheme.muted.withValues(alpha: 0.7),
+                fontSize: 13,
+                decoration: TextDecoration.underline,
               ),
             ),
           ),
-        ),
+          TextButton(
+            onPressed: () => Navigator.pushNamed(context, '/help'),
+            child: Text(
+              'Help & Support',
+              style: TextStyle(
+                color: AppTheme.muted.withValues(alpha: 0.7),
+                fontSize: 13,
+                decoration: TextDecoration.underline,
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
       ),
     );
   }
@@ -595,40 +634,23 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
   }
 
   Future<void> _handleSocialLogin(String provider) async {
-    if (provider != 'google') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('$provider login is temporarily disabled.'),
-          backgroundColor: AppTheme.primary,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
 
-    setState(() => _loading = true);
+    final providerLabel = provider[0].toUpperCase() + provider.substring(1);
+
     try {
-      // Force account selection by signing out first
-      await _googleSignIn.signOut();
-
-      final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
-      if (googleUser == null) {
-        setState(() => _loading = false);
+      final socialAuth = await _socialAuthService.signIn(provider);
+      if (socialAuth == null) {
         return;
-      }
-
-      final GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
-      final String? idToken = googleAuth.idToken;
-
-      if (idToken == null) {
-        throw Exception('Failed to get ID token from Google');
       }
 
       final api = ApiClient(baseUrl: apiBase);
       final response = await api.post('/auth/social', {
-        'provider': 'google',
-        'token': idToken,
+        'provider': socialAuth.provider,
+        'token': socialAuth.token,
         'role': 'passenger',
       });
 
@@ -637,10 +659,10 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
       if (response['status'] == 'phone_required' ||
           response['action'] == 'require_phone') {
         _showPhoneInputDialog(
-          'google',
-          idToken,
-          googleUser.email,
-          googleUser.displayName,
+          socialAuth.provider,
+          socialAuth.token,
+          socialAuth.email,
+          socialAuth.name,
         );
         return;
       }
@@ -655,12 +677,15 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
       }
     } catch (err, stack) {
       await FlutterLogger.logError(
-        'Google login failed',
-        details: {'error': err.toString()},
+        '$providerLabel login failed',
+        details: {
+          'provider': provider,
+          'error': err.toString(),
+        },
         stackTrace: stack,
       );
       if (mounted) {
-        setState(() => _error = 'Social login failed: ${err.toString()}');
+        setState(() => _error = 'Social login failed: ${userFacingError(err)}');
       }
     } finally {
       if (mounted) {
@@ -693,7 +718,7 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
               ),
               if (name != null && email != null)
                 Text(
-                  email!,
+                  email,
                   style: TextStyle(fontSize: 13, color: Colors.grey[600]),
                 ),
               const Divider(height: 24),
@@ -743,7 +768,7 @@ class _PassengerLoginScreenState extends State<PassengerLoginScreen>
                 }
                 navigator.pushNamedAndRemoveUntil('/home', (route) => false);
               } catch (e) {
-                if (mounted) setState(() => _error = e.toString());
+                if (mounted) setState(() => _error = userMessage(e));
               } finally {
                 if (mounted) setState(() => _loading = false);
               }

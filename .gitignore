@@ -10,6 +10,7 @@ Thumbs.db
 .env.*
 !.env.example
 !**/.env.example
+.claude/settings.local.json
 web/env.js
 **/web/env.js
 *.pem

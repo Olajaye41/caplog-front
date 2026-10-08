@@ -1,5 +1,6 @@
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
@@ -9,20 +10,22 @@ import 'package:provider/provider.dart';
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
 
-class DriverPaymentSettingsScreen extends StatefulWidget {
-  const DriverPaymentSettingsScreen({super.key});
+class RiderPaymentSettingsScreen extends StatefulWidget {
+  final ApiClient? apiClient;
+  const RiderPaymentSettingsScreen({super.key, this.apiClient});
 
   @override
-  State<DriverPaymentSettingsScreen> createState() =>
-      _DriverPaymentSettingsScreenState();
+  State<RiderPaymentSettingsScreen> createState() =>
+      _RiderPaymentSettingsScreenState();
 }
 
-class _DriverPaymentSettingsScreenState
-    extends State<DriverPaymentSettingsScreen> {
+class _RiderPaymentSettingsScreenState
+    extends State<RiderPaymentSettingsScreen> {
   bool _loading = true;
   String? _error;
   Map<String, dynamic>? _wallet;
   Map<String, dynamic>? _bank;
+  double _minWithdrawal = 5000;
   List<Map<String, dynamic>> _withdrawals = const [];
   List<String> _paymentInfo = const [];
   double _weekTotal = 0;
@@ -50,23 +53,29 @@ class _DriverPaymentSettingsScreenState
       });
       return;
     }
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
     try {
       final walletRes = await api.get('/wallet');
       final earningsRes = await api.get('/driver/earnings');
       final tripsRes = await api.get('/driver/trips');
 
       final wallet = safeMap(walletRes['wallet']);
-      final bank = safeMap(walletRes['bank']);
+      final rawBank = walletRes['bank'];
+      final bank = rawBank is Map &&
+              (rawBank['account']?.toString().trim().isNotEmpty ?? false)
+          ? safeMap(rawBank)
+          : null;
+      final minWithdrawal =
+          (walletRes['min_withdrawal'] as num?)?.toDouble() ?? 5000;
       final paymentInfo = walletRes['payment_info'] is List
           ? (walletRes['payment_info'] as List)
               .whereType<String>()
               .toList(growable: false)
-          : const [
+          : [
               'Withdrawals are processed within 1-2 business days',
-              'Minimum withdrawal amount is NGN 5,000',
+              'Minimum withdrawal amount is NGN ${NumberFormat.decimalPattern().format(minWithdrawal)}',
               'No withdrawal fees for bank transfers',
-              'Earnings are updated in real-time after each trip',
+              'Earnings are updated in real-time after each delivery',
             ];
 
       final transactions = wallet['transactions'] is List
@@ -89,6 +98,7 @@ class _DriverPaymentSettingsScreenState
       setState(() {
         _wallet = wallet;
         _bank = bank;
+        _minWithdrawal = minWithdrawal;
         _paymentInfo = paymentInfo;
         _withdrawals = withdrawals;
         _pendingWithdrawals =
@@ -100,7 +110,7 @@ class _DriverPaymentSettingsScreenState
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userMessage(err, fallback: 'Unable to load payment settings right now.');
         _loading = false;
       });
     }
@@ -124,46 +134,72 @@ class _DriverPaymentSettingsScreenState
   }
 
   Future<void> _showWithdrawDialog() async {
+    final balance = (_wallet?['balance'] as num?)?.toDouble() ?? 0;
     final controller = TextEditingController();
+    String? errorText;
+
     final amount = await showModalBottomSheet<double>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        final bottom = MediaQuery.of(context).viewInsets.bottom;
-        return SheetSurface(
-          padding: EdgeInsets.fromLTRB(20, 8, 20, bottom + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Withdraw Funds',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final bottom = MediaQuery.of(context).viewInsets.bottom;
+            return SheetSurface(
+              padding: EdgeInsets.fromLTRB(20, 8, 20, bottom + 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Withdraw Funds',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: controller,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Amount (NGN)',
+                      errorText: errorText,
+                      helperText:
+                          'Minimum: NGN ${NumberFormat.decimalPattern().format(_minWithdrawal)}',
+                    ),
+                    onChanged: (_) {
+                      if (errorText != null) {
+                        setSheetState(() => errorText = null);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton(
+                    onPressed: () {
+                      final value = double.tryParse(controller.text.trim());
+                      if (value == null || value <= 0) {
+                        setSheetState(
+                            () => errorText = 'Please enter a valid amount');
+                        return;
+                      }
+                      if (value < _minWithdrawal) {
+                        setSheetState(() => errorText =
+                            'Minimum withdrawal is NGN ${NumberFormat.decimalPattern().format(_minWithdrawal)}');
+                        return;
+                      }
+                      if (value > balance) {
+                        setSheetState(() => errorText =
+                            'Your available balance is lower than this amount.');
+                        return;
+                      }
+                      Navigator.pop(context, value);
+                    },
+                    child: const Text('Submit'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Amount (NGN)',
-                ),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () {
-                  final value = double.tryParse(controller.text.trim());
-                  if (value == null || value <= 0) {
-                    Navigator.pop(context);
-                  } else {
-                    Navigator.pop(context, value);
-                  }
-                },
-                child: const Text('Submit'),
-              ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -173,16 +209,39 @@ class _DriverPaymentSettingsScreenState
   }
 
   Future<void> _withdraw(double amount) async {
+    if (_withdrawing) return;
+    if (amount < _minWithdrawal) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Minimum withdrawal is NGN ${NumberFormat.decimalPattern().format(_minWithdrawal)}'),
+        ),
+      );
+      return;
+    }
+    final balance = (_wallet?['balance'] as num?)?.toDouble() ?? 0;
+    if (amount > balance) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your available balance is lower than this amount.'),
+        ),
+      );
+      return;
+    }
     setState(() => _withdrawing = true);
-    final api = ApiClient(
-      baseUrl: apiBase,
-      authToken: context.read<AuthStore>().token,
-    );
+    final api = widget.apiClient ??
+        ApiClient(
+          baseUrl: apiBase,
+          authToken: context.read<AuthStore>().token,
+        );
     try {
       final res = await api.post('/wallet/withdraw', {'amount': amount});
       if (!mounted) return;
       if (res is Map && res['error'] != null) {
         throw Exception(res['error']);
+      }
+      if (res is Map && res['message'] != null && res['ok'] != true) {
+        throw Exception(res['message']);
       }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Withdrawal submitted')),
@@ -191,7 +250,14 @@ class _DriverPaymentSettingsScreenState
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to withdraw: $err')),
+        SnackBar(
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to withdraw. Please try again.',
+            ),
+          ),
+        ),
       );
     } finally {
       if (mounted) {
@@ -275,9 +341,9 @@ class _DriverPaymentSettingsScreenState
     final profile = safeMap(user['profile']);
     final fullName = (user['name'] ?? '').toString().trim();
     final parts = fullName.split(' ');
-    final first = parts.isNotEmpty ? parts.first : 'Driver';
+    final first = parts.isNotEmpty ? parts.first : 'Rider';
     final last = parts.length > 1 ? parts.sublist(1).join(' ') : first;
-    final email = (user['email'] ?? 'driver@example.com').toString();
+    final email = (user['email'] ?? 'rider@example.com').toString();
 
     final payload = {
       'first_name': first,
@@ -290,7 +356,7 @@ class _DriverPaymentSettingsScreenState
       'account_name': values['account_name'],
     };
 
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
     try {
       await api.post('/profile', payload);
       await auth.refreshProfile(baseUrl: apiBase);
@@ -302,7 +368,14 @@ class _DriverPaymentSettingsScreenState
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update bank: $err')),
+        SnackBar(
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to update bank. Please try again.',
+            ),
+          ),
+        ),
       );
     }
   }
@@ -327,14 +400,19 @@ class _DriverPaymentSettingsScreenState
                       actions: [
                         IconButton(
                           onPressed: _load,
-                          icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+                          icon: const Icon(Icons.refresh_rounded,
+                              color: Colors.white),
                         ),
                       ],
                       bottom: SlideUpItem(
                         index: 0,
                         child: GradientCard(
-                          colors: const [AppTheme.primary, AppTheme.primaryDark],
-                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                          colors: const [
+                            AppTheme.primary,
+                            AppTheme.primaryDark
+                          ],
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 24, vertical: 28),
                           child: Column(
                             children: [
                               const Text(
@@ -369,21 +447,34 @@ class _DriverPaymentSettingsScreenState
                               Row(
                                 children: [
                                   Expanded(
-                                    child: _HeaderActionButton(
-                                      icon: Icons.account_balance_wallet_rounded,
-                                      label: 'Withdraw',
-                                      onTap: _showWithdrawDialog,
-                                    ),
+                                    child: _bank != null
+                                        ? _HeaderActionButton(
+                                            icon: Icons
+                                                .account_balance_wallet_rounded,
+                                            label: 'Withdraw',
+                                            onTap: _showWithdrawDialog,
+                                            disabled:
+                                                _error != null || balance <= 0,
+                                          )
+                                        : _HeaderActionButton(
+                                            icon: Icons
+                                                .account_balance_rounded,
+                                            label: 'Add bank account',
+                                            onTap: _changeBankAccount,
+                                            disabled: _error != null,
+                                          ),
                                   ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: _HeaderActionButton(
-                                      icon: Icons.account_balance_rounded,
-                                      label: 'Bank Info',
-                                      onTap: _changeBankAccount,
-                                      isOutlined: true,
+                                  if (_bank != null) ...[
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: _HeaderActionButton(
+                                        icon: Icons.account_balance_rounded,
+                                        label: 'Bank Info',
+                                        onTap: _changeBankAccount,
+                                        isOutlined: true,
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -394,7 +485,8 @@ class _DriverPaymentSettingsScreenState
                   ),
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 8),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -406,17 +498,23 @@ class _DriverPaymentSettingsScreenState
                                 margin: const EdgeInsets.only(bottom: 20),
                                 decoration: BoxDecoration(
                                   color: AppTheme.errorLight,
-                                  borderRadius: BorderRadius.circular(AppTheme.rMd),
-                                  border: Border.all(color: AppTheme.error.withValues(alpha: 0.2)),
+                                  borderRadius:
+                                      BorderRadius.circular(AppTheme.rMd),
+                                  border: Border.all(
+                                      color: AppTheme.error
+                                          .withValues(alpha: 0.2)),
                                 ),
                                 child: Row(
                                   children: [
-                                    const Icon(Icons.error_outline_rounded, color: AppTheme.error),
+                                    const Icon(Icons.error_outline_rounded,
+                                        color: AppTheme.error),
                                     const SizedBox(width: 12),
                                     Expanded(
                                       child: Text(
                                         _error!,
-                                        style: const TextStyle(color: AppTheme.error, fontWeight: FontWeight.w600),
+                                        style: const TextStyle(
+                                            color: AppTheme.error,
+                                            fontWeight: FontWeight.w600),
                                       ),
                                     ),
                                   ],
@@ -424,24 +522,32 @@ class _DriverPaymentSettingsScreenState
                               ),
                             ),
                           ],
-                          
+                          SlideUpItem(
+                            index: 2,
+                            child: _StatsRow(
+                              total: _formatCurrency(_weekTotal),
+                              trips: _weekTrips.toString(),
+                            ),
+                          ),
+                          const SizedBox(height: 24),
                           const SizedBox(height: 8),
-                          
                           SlideUpItem(
                             index: 5,
-                            child: _SectionHeader(title: 'Recent Activity', icon: Icons.history_rounded),
+                            child: _SectionHeader(
+                                title: 'Recent Activity',
+                                icon: Icons.history_rounded),
                           ),
                           const SizedBox(height: 12),
                           _WithdrawHistory(withdrawals: _withdrawals),
-                          
                           const SizedBox(height: 32),
                           SlideUpItem(
                             index: 6,
-                            child: _SectionHeader(title: 'Earning History', icon: Icons.payments_rounded),
+                            child: _SectionHeader(
+                                title: 'Earning History',
+                                icon: Icons.payments_rounded),
                           ),
                           const SizedBox(height: 12),
                           _EarningHistoryList(),
-                          
                           const SizedBox(height: 32),
                           SlideUpItem(
                             index: 7,
@@ -464,24 +570,29 @@ class _HeaderActionButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool isOutlined;
+  final bool disabled;
 
   const _HeaderActionButton({
     required this.icon,
     required this.label,
     required this.onTap,
     this.isOutlined = false,
+    this.disabled = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
+    return Opacity(
+      opacity: disabled ? 0.45 : 1,
+      child: GestureDetector(
+      onTap: disabled ? null : onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 14),
         decoration: BoxDecoration(
           color: isOutlined ? Colors.transparent : Colors.white,
           borderRadius: BorderRadius.circular(16),
-          border: isOutlined ? Border.all(color: Colors.white24, width: 2) : null,
+          border:
+              isOutlined ? Border.all(color: Colors.white24, width: 2) : null,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -503,6 +614,7 @@ class _HeaderActionButton extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -520,7 +632,8 @@ class _SectionHeader extends StatelessWidget {
         const SizedBox(width: 10),
         Text(
           title,
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18, letterSpacing: -0.5),
+          style: const TextStyle(
+              fontWeight: FontWeight.w800, fontSize: 18, letterSpacing: -0.5),
         ),
       ],
     );
@@ -528,8 +641,6 @@ class _SectionHeader extends StatelessWidget {
 }
 
 // Removed _HeaderCard as it was replaced by PremiumHeader functionally
-
-
 
 class _StatsRow extends StatelessWidget {
   final String total;
@@ -546,7 +657,7 @@ class _StatsRow extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: _StatCard(label: 'Trips', value: trips),
+          child: _StatCard(label: 'Deliveries', value: trips),
         ),
       ],
     );
@@ -603,7 +714,8 @@ class _WithdrawHistory extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           child: Column(
             children: [
-              Icon(Icons.history_rounded, color: AppTheme.muted.withValues(alpha: 0.2), size: 48),
+              Icon(Icons.history_rounded,
+                  color: AppTheme.muted.withValues(alpha: 0.2), size: 48),
               const SizedBox(height: 16),
               const Text(
                 'No transactions yet',
@@ -633,12 +745,14 @@ class _WithdrawHistory extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: _badgeColor(withdrawals[i]['status']?.toString()).withValues(alpha: 0.1),
+                        color: _badgeColor(withdrawals[i]['status']?.toString())
+                            .withValues(alpha: 0.1),
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
                         _statusIcon(withdrawals[i]['status']?.toString()),
-                        color: _statusColor(withdrawals[i]['status']?.toString()),
+                        color:
+                            _statusColor(withdrawals[i]['status']?.toString()),
                         size: 20,
                       ),
                     ),
@@ -648,27 +762,39 @@ class _WithdrawHistory extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _formatCurrency((withdrawals[i]['amount'] as num?)?.toDouble() ?? 0),
-                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                            _formatCurrency((withdrawals[i]['amount'] as num?)
+                                    ?.toDouble() ??
+                                0),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 16),
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _formatDate(withdrawals[i]['created_at']?.toString()),
-                            style: TextStyle(color: AppTheme.muted.withValues(alpha: 0.8), fontSize: 12),
+                            _formatDate(
+                                withdrawals[i]['created_at']?.toString()),
+                            style: TextStyle(
+                                color: AppTheme.muted.withValues(alpha: 0.8),
+                                fontSize: 12),
                           ),
                         ],
                       ),
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: _statusColor(withdrawals[i]['status']?.toString()).withValues(alpha: 0.08),
+                        color:
+                            _statusColor(withdrawals[i]['status']?.toString())
+                                .withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
-                        (withdrawals[i]['status'] ?? 'pending').toString().toUpperCase(),
+                        (withdrawals[i]['status'] ?? 'pending')
+                            .toString()
+                            .toUpperCase(),
                         style: TextStyle(
-                          color: _statusColor(withdrawals[i]['status']?.toString()),
+                          color: _statusColor(
+                              withdrawals[i]['status']?.toString()),
                           fontWeight: FontWeight.w800,
                           fontSize: 10,
                           letterSpacing: 0.5,
@@ -686,31 +812,43 @@ class _WithdrawHistory extends StatelessWidget {
 
   IconData _statusIcon(String? status) {
     switch (status?.toLowerCase()) {
-      case 'completed': return Icons.check_circle_rounded;
-      case 'pending': return Icons.schedule_rounded;
+      case 'completed':
+        return Icons.check_circle_rounded;
+      case 'pending':
+        return Icons.schedule_rounded;
       case 'failed':
-      case 'cancelled': return Icons.cancel_rounded;
-      default: return Icons.help_outline_rounded;
+      case 'cancelled':
+        return Icons.cancel_rounded;
+      default:
+        return Icons.help_outline_rounded;
     }
   }
 
   Color _statusColor(String? status) {
     switch (status?.toLowerCase()) {
-      case 'completed': return AppTheme.success;
-      case 'pending': return AppTheme.warning;
+      case 'completed':
+        return AppTheme.success;
+      case 'pending':
+        return AppTheme.warning;
       case 'failed':
-      case 'cancelled': return AppTheme.error;
-      default: return AppTheme.muted;
+      case 'cancelled':
+        return AppTheme.error;
+      default:
+        return AppTheme.muted;
     }
   }
 
   Color _badgeColor(String? status) {
     switch (status?.toLowerCase()) {
-      case 'completed': return AppTheme.success;
-      case 'pending': return AppTheme.warning;
+      case 'completed':
+        return AppTheme.success;
+      case 'pending':
+        return AppTheme.warning;
       case 'failed':
-      case 'cancelled': return AppTheme.error;
-      default: return AppTheme.muted;
+      case 'cancelled':
+        return AppTheme.error;
+      default:
+        return AppTheme.muted;
     }
   }
 }
@@ -788,12 +926,17 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()));
+    if (_loading) {
+      return const Center(
+          child: Padding(
+              padding: EdgeInsets.all(20), child: CircularProgressIndicator()));
+    }
     if (_trips.isEmpty) {
       return SurfaceCard(
         padding: const EdgeInsets.all(24),
         child: Center(
-          child: Text('No earning history yet', style: TextStyle(color: AppTheme.muted)),
+          child: Text('No earning history yet',
+              style: TextStyle(color: AppTheme.muted)),
         ),
       );
     }
@@ -813,7 +956,8 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
           child: SurfaceCard(
             padding: const EdgeInsets.all(16),
             onTap: () {
-              Navigator.pushNamed(context, '/ride-completed', arguments: {'ride': trip});
+              Navigator.pushNamed(context, '/ride-completed',
+                  arguments: {'ride': trip});
             },
             child: Row(
               children: [
@@ -823,7 +967,8 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
                     color: AppTheme.primarySoft,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.delivery_dining_rounded, color: AppTheme.primary, size: 20),
+                  child: const Icon(Icons.delivery_dining_rounded,
+                      color: AppTheme.primary, size: 20),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -831,13 +976,15 @@ class _EarningHistoryListState extends State<_EarningHistoryList> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Trip #${trip['id']}',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        'Delivery #${trip['id']}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 14),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         date,
-                        style: const TextStyle(color: AppTheme.muted, fontSize: 11),
+                        style: const TextStyle(
+                            color: AppTheme.muted, fontSize: 11),
                       ),
                     ],
                   ),
@@ -870,5 +1017,3 @@ String _formatDate(String? iso) {
   if (parsed == null) return '';
   return DateFormat('MMM d, yyyy').format(parsed);
 }
-
-

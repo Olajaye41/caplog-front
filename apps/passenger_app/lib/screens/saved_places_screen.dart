@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:core/config.dart';
 import 'package:core/services/places_service.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,7 +59,7 @@ class _SavedPlacesScreenState extends State<SavedPlacesScreen> {
       setState(() => _loading = false);
     } catch (e) {
       setState(() {
-        _error = e.toString();
+        _error = userMessage(e, fallback: 'Unable to load saved places right now.');
         _loading = false;
       });
     }
@@ -356,7 +357,7 @@ class _AddPlaceSheetState extends State<_AddPlaceSheet> {
     } catch (e) {
       if (!mounted || token != _searchToken) return;
       setState(() {
-        _searchError = e.toString();
+        _searchError = userMessage(e, fallback: 'Unable to search places right now.');
         _searching = false;
       });
     }

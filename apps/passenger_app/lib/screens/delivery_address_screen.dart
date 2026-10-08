@@ -7,11 +7,13 @@ import 'package:core/theme.dart';
 import 'package:core/widgets/address_picker.dart';
 import 'package:core/services/places_service.dart';
 import 'package:core/config.dart';
+import 'package:core/user_message.dart';
 import 'package:provider/provider.dart';
 import '../api_config.dart';
 
 class DeliveryAddressScreen extends StatefulWidget {
-  const DeliveryAddressScreen({super.key});
+  final PlacesService? placesService;
+  const DeliveryAddressScreen({super.key, this.placesService});
 
   @override
   State<DeliveryAddressScreen> createState() => _DeliveryAddressScreenState();
@@ -26,13 +28,13 @@ class _DeliveryAddressScreenState extends State<DeliveryAddressScreen> {
   bool _loading = false;
   Timer? _debounce;
 
-  // Merchant-order payload passed from StoreScreen
+  // Merchant-order payload passed from checkout/merchant_profile_screen.dart
   Map<String, dynamic> _orderArgs = {};
 
   @override
   void initState() {
     super.initState();
-    _places = PlacesService(CoreConfig.googleMapsApiKey);
+    _places = widget.placesService ?? PlacesService(CoreConfig.googleMapsApiKey);
   }
 
   @override
@@ -90,6 +92,18 @@ class _DeliveryAddressScreenState extends State<DeliveryAddressScreen> {
       {required String address,
       required double lat,
       required double lng}) async {
+    if (_orderArgs['select_only'] == true || _orderArgs['items'] == null) {
+      Navigator.pop(context, {
+        'delivery_address': address,
+        'delivery_lat': lat,
+        'delivery_lng': lng,
+        'address': address,
+        'lat': lat,
+        'lng': lng,
+      });
+      return;
+    }
+
     if (_loading) return;
     setState(() => _loading = true);
 
@@ -144,7 +158,7 @@ class _DeliveryAddressScreenState extends State<DeliveryAddressScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load delivery options: $e')),
+          SnackBar(content: Text(userMessage(e, fallback: 'Failed to load delivery options'))),
         );
       }
     } finally {

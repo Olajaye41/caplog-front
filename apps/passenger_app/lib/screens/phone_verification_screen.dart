@@ -1,5 +1,5 @@
 import 'package:core/api_client.dart';
-import 'package:core/api_exception.dart';
+import 'package:core/user_message.dart';
 import 'package:core/logging/flutter_logger.dart';
 import 'package:core/theme.dart';
 import 'package:core/utils/safe_map.dart';
@@ -21,6 +21,7 @@ class _PassengerPhoneVerificationScreenState
   final _formKey = GlobalKey<FormState>();
   final _phoneCtrl = TextEditingController();
   bool _sending = false;
+  String _channel = 'whatsapp';
   String? _error;
   String? _name;
   String? _email;
@@ -72,7 +73,7 @@ class _PassengerPhoneVerificationScreenState
       );
     } catch (e, stack) {
       if (!mounted) return;
-      final errorMessage = e is ApiException ? e.message : e.toString();
+      final errorMessage = userMessage(e);
       await FlutterLogger.logError(
         'Passenger phone verification request failed',
         details: {
@@ -96,7 +97,7 @@ class _PassengerPhoneVerificationScreenState
 
   Future<void> _handleSubmit() async {
     if (!_formKey.currentState!.validate() || _sending) return;
-    await _sendOtp('sms');
+    await _sendOtp(_channel);
   }
 
   @override
@@ -171,6 +172,105 @@ class _PassengerPhoneVerificationScreenState
                     return null;
                   },
                 ),
+              ),
+               const SizedBox(height: 16),
+              // Delivery Channel Selection
+              Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => setState(() => _channel = 'whatsapp'),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: _channel == 'whatsapp'
+                              ? const Color(0xFF25D366).withValues(alpha: 0.12)
+                              : Colors.grey.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _channel == 'whatsapp'
+                                ? const Color(0xFF25D366)
+                                : Colors.transparent,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.chat_bubble_outline,
+                              size: 18,
+                              color: _channel == 'whatsapp'
+                                  ? const Color(0xFF25D366)
+                                  : Colors.grey[700],
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'WhatsApp',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: _channel == 'whatsapp'
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: _channel == 'whatsapp'
+                                    ? const Color(0xFF075E54)
+                                    : Colors.grey[700],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => setState(() => _channel = 'sms'),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: _channel == 'sms'
+                              ? AppTheme.primary.withValues(alpha: 0.12)
+                              : Colors.grey.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _channel == 'sms'
+                                ? AppTheme.primary
+                                : Colors.transparent,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.sms_outlined,
+                              size: 18,
+                              color: _channel == 'sms'
+                                  ? AppTheme.primary
+                                  : Colors.grey[700],
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'SMS',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: _channel == 'sms'
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: _channel == 'sms'
+                                    ? AppTheme.primary
+                                    : Colors.grey[700],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 24),
               if (_error != null) ...[

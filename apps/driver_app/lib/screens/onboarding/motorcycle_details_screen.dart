@@ -1,5 +1,6 @@
 import 'package:core/auth_store.dart';
 import 'package:core/api_service.dart';
+import 'package:core/user_message.dart';
 import 'package:core/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -70,7 +71,7 @@ class _MotorcycleDetailsScreenState extends State<MotorcycleDetailsScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = userMessage(e);
       });
     } finally {
       if (mounted) setState(() => _loading = false);

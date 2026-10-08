@@ -10,6 +10,16 @@ class MenuItemOptions {
   final List<MenuItemVariant> variants;
   final bool trackStock;
 
+  /// Item-level stock, used when the item tracks stock and has no variant axes.
+  final int? stockQuantity;
+
+  /// Stock as it was loaded. Only figures that differ from these are sent, so a stale copy on the
+  /// device cannot overwrite stock that changed while the form was open.
+  final int? initialStockQuantity;
+
+  /// Loaded stock per variant id. A variant that is not in this map is new, so its stock is sent.
+  final Map<int, int?> initialVariantStock;
+
   /// Photos chosen for options but not uploaded yet, keyed by option id (negative for options
   /// that don't exist on the server yet).
   final Map<int, File> pendingImages;
@@ -18,8 +28,23 @@ class MenuItemOptions {
     this.groups = const [],
     this.variants = const [],
     this.trackStock = false,
+    this.stockQuantity,
+    this.initialStockQuantity,
+    this.initialVariantStock = const {},
     this.pendingImages = const {},
   });
+}
+
+/// The item was created but its option groups, variants or photos failed to save. Retrying with
+/// [itemId] as the existing id updates that item instead of creating a duplicate.
+class MenuItemSaveIncomplete implements Exception {
+  final int itemId;
+  final Object cause;
+
+  const MenuItemSaveIncomplete(this.itemId, this.cause);
+
+  @override
+  String toString() => cause.toString();
 }
 
 class MenuItemSaver {
@@ -57,12 +82,18 @@ class MenuItemSaver {
     };
     final response = await api.postMultipart(itemPath, itemFields, files: files);
     final itemId = existingId ?? ((response['item']['id'] as num).toInt());
+    try {
+      await _saveOptions(itemId, options, isUpdate: existingId != null);
+    } catch (e) {
+      if (existingId != null) rethrow;
+      throw MenuItemSaveIncomplete(itemId, e);
+    }
+    return itemId;
+  }
 
-    final syncGroups =
-        existingId != null || options.groups.isNotEmpty;
-    final syncVariants = existingId != null ||
-        options.trackStock ||
-        options.variants.isNotEmpty;
+  Future<void> _saveOptions(int itemId, MenuItemOptions options, {required bool isUpdate}) async {
+    final syncGroups = isUpdate || options.groups.isNotEmpty;
+    final syncVariants = isUpdate || options.trackStock || options.variants.isNotEmpty;
 
     final optionIdMap = <int, int>{};
     if (syncGroups) {
@@ -74,14 +105,17 @@ class MenuItemSaver {
     }
 
     if (syncVariants) {
+      final hasAxes = options.groups.any((g) => g.isVariantAxis);
       await api.put('/merchant/menu/$itemId/variants', {
         'track_stock': options.trackStock,
+        if (options.trackStock && !hasAxes && options.stockQuantity != options.initialStockQuantity)
+          'stock_quantity': options.stockQuantity,
         'variants': options.variants
             .map((v) => {
                   'option_ids': v.optionIds.map((id) => optionIdMap[id] ?? id).toList(),
                   'sku': v.sku,
                   'price_override': v.priceOverride,
-                  'stock_quantity': v.stockQuantity,
+                  if (_stockChanged(v, options.initialVariantStock)) 'stock_quantity': v.stockQuantity,
                   'is_available': v.isAvailable,
                 })
             .toList(),
@@ -95,9 +129,10 @@ class MenuItemSaver {
       final photo = await http.MultipartFile.fromPath('image', entry.value.path);
       await api.postMultipart('/merchant/menu/options/$optionId/image', {}, files: [photo]);
     }
-
-    return itemId;
   }
+
+  static bool _stockChanged(MenuItemVariant v, Map<int, int?> initial) =>
+      v.id <= 0 || !initial.containsKey(v.id) || initial[v.id] != v.stockQuantity;
 
   /// New groups and options are sent without an id, since the server rejects temporary ids.
   static List<Map<String, dynamic>> _groupsPayload(List<MenuItemOptionGroup> groups) {

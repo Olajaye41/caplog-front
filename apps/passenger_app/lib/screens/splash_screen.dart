@@ -1,10 +1,17 @@
-import 'package:core/auth_repository.dart';
 import 'package:core/app_update/app_update_prompt.dart';
+import 'package:core/app_update/app_update_service.dart';
+import 'package:core/auth_store.dart';
+import 'package:core/config.dart';
 import 'package:flutter/material.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:provider/provider.dart';
 
 class PassengerSplashScreen extends StatefulWidget {
-  const PassengerSplashScreen({super.key});
+  final AppUpdateService? appUpdateService;
+  const PassengerSplashScreen({
+    super.key,
+    this.appUpdateService,
+  });
 
   @override
   State<PassengerSplashScreen> createState() => _PassengerSplashScreenState();
@@ -28,22 +35,50 @@ class _PassengerSplashScreenState extends State<PassengerSplashScreen>
       CurvedAnimation(parent: _controller, curve: Curves.easeIn),
     );
     _controller.forward();
-    Future<void>.delayed(const Duration(milliseconds: 1400), _goNext);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _checkAuthAndNavigate();
+      }
+    });
   }
 
-  Future<void> _goNext() async {
+  Future<void> _checkAuthAndNavigate() async {
+    final startedAt = DateTime.now();
+    final auth = context.read<AuthStore>();
+
+    if (auth.isLoggedIn) {
+      try {
+        await auth
+            .refreshProfile(baseUrl: CoreConfig.apiBase)
+            .timeout(const Duration(seconds: 4));
+      } catch (error) {
+        debugPrint('Passenger session validation: $error');
+      }
+    }
+
     if (!mounted) return;
+
+    final elapsed = DateTime.now().difference(startedAt);
+    const minimumSplashDuration = Duration(milliseconds: 1400);
+    if (elapsed < minimumSplashDuration) {
+      await Future.delayed(minimumSplashDuration - elapsed);
+    }
+
+    if (!mounted) return;
+
     var canContinue = true;
     try {
       canContinue = await AppUpdatePrompt.maybeShow(
         context,
         appKey: 'passenger',
+        service: widget.appUpdateService,
       );
     } catch (error) {
       debugPrint('Passenger splash update check failed: $error');
     }
     if (!mounted || !canContinue) return;
-    final next = AuthRepository.instance.token != null ? '/home' : '/login';
+    AppUpdatePrompt.triggerOtaCheck(context);
+    final next = auth.isLoggedIn ? '/home' : '/login';
     Navigator.of(context).pushReplacementNamed(next);
   }
 

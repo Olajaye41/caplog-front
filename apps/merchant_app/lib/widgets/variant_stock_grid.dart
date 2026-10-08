@@ -3,7 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:core/theme.dart';
 import 'package:core/models/menu_item_option.dart';
 import 'package:core/models/item_schema.dart';
-import 'package:core/utils/money.dart';
+import '../utils/field_text.dart';
 
 class VariantStockGrid extends StatefulWidget {
   final List<MenuItemOptionGroup> axisGroups;
@@ -36,6 +36,7 @@ class _VariantStockGridState extends State<VariantStockGrid> {
   final Map<String, TextEditingController> _stockCtrls = {};
   final Map<String, TextEditingController> _priceCtrls = {};
   final Map<String, TextEditingController> _skuCtrls = {};
+  final Map<String, String> _pendingPriceText = {};
   late String _axisSignature;
 
   @override
@@ -58,7 +59,19 @@ class _VariantStockGridState extends State<VariantStockGrid> {
   }
 
   static String _signatureOf(VariantStockGrid w) =>
-      '${w.basePrice}|${w.axisGroups.map((g) => '${g.id}:${g.options.map((o) => o.id).join(',')}').join(';')}';
+      '${w.basePrice}|${w.axisGroups.map((g) => '${g.id}:${g.options.map((o) => '${o.id}@${o.priceDelta}').join(',')}').join(';')}';
+
+  /// What the server charges for a combination: the base price plus each chosen option's price
+  /// delta. An explicit override replaces this, so the grid shows the same figure a customer pays.
+  double _effectivePrice(List<int> optionIds) {
+    var price = widget.basePrice;
+    for (final g in widget.axisGroups) {
+      for (final o in g.options) {
+        if (optionIds.contains(o.id)) price += o.priceDelta;
+      }
+    }
+    return price;
+  }
 
   @override
   void dispose() {
@@ -79,6 +92,13 @@ class _VariantStockGridState extends State<VariantStockGrid> {
     final axisOptionLists = widget.axisGroups.map((g) => g.options).toList();
     if (axisOptionLists.isEmpty ||
         axisOptionLists.any((opts) => opts.isEmpty)) {
+      for (final ctrls in [_stockCtrls, _priceCtrls, _skuCtrls]) {
+        for (final ctrl in ctrls.values) {
+          ctrl.dispose();
+        }
+        ctrls.clear();
+      }
+      _pendingPriceText.clear();
       _variants = [];
       _notifyAfterBuild();
       return;
@@ -105,12 +125,13 @@ class _VariantStockGridState extends State<VariantStockGrid> {
       final sku = existing?.sku;
       final isAvail = existing?.isAvailable ?? true;
 
+      final effectivePrice = _effectivePrice(comboIds);
       newVariants.add(MenuItemVariant(
         id: existing?.id ?? 0,
         optionIds: comboIds,
         sku: sku,
         priceOverride: priceOverride,
-        price: priceOverride ?? widget.basePrice,
+        price: priceOverride ?? effectivePrice,
         stockQuantity: stock,
         isAvailable: isAvail,
         lowStock: stock != null && stock <= 3,
@@ -120,14 +141,32 @@ class _VariantStockGridState extends State<VariantStockGrid> {
       if (!_stockCtrls.containsKey(key)) {
         _stockCtrls[key] = TextEditingController(text: stock?.toString() ?? '');
       }
-      if (!_priceCtrls.containsKey(key)) {
-        _priceCtrls[key] = TextEditingController(
-            text: priceOverride != null ? priceOverride.toString() : '');
+      // Show the price that applies (override or computed) as real text. Without an override it
+      // follows the base price and option deltas, so a change to either updates it.
+      // Text is written after the frame: this runs while the parent is building, and changing a
+      // controller then rebuilds the enclosing form mid-build.
+      _priceCtrls.putIfAbsent(key, () => TextEditingController());
+      final priceCtrl = _priceCtrls[key]!;
+      if (priceOverride == null) {
+        _pendingPriceText[key] = priceFieldText(effectivePrice);
+      } else if (priceCtrl.text.isEmpty) {
+        _pendingPriceText[key] = priceFieldText(priceOverride);
       }
       if (!_skuCtrls.containsKey(key)) {
         _skuCtrls[key] = TextEditingController(text: sku ?? '');
       }
     }
+
+    // Drop the controllers of combinations that no longer exist.
+    final live = {for (final v in newVariants) (List<int>.from(v.optionIds)..sort()).join(',')};
+    for (final ctrls in [_stockCtrls, _priceCtrls, _skuCtrls]) {
+      ctrls.removeWhere((key, ctrl) {
+        if (live.contains(key)) return false;
+        ctrl.dispose();
+        return true;
+      });
+    }
+    _pendingPriceText.removeWhere((key, _) => !live.contains(key));
 
     _variants = newVariants;
     _notifyAfterBuild();
@@ -166,7 +205,13 @@ class _VariantStockGridState extends State<VariantStockGrid> {
   /// parent's setState in onVariantsChanged would throw, so report the result after the frame.
   void _notifyAfterBuild() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _notify();
+      if (!mounted) return;
+      _pendingPriceText.forEach((key, text) {
+        final ctrl = _priceCtrls[key];
+        if (ctrl != null && ctrl.text != text) ctrl.text = text;
+      });
+      _pendingPriceText.clear();
+      _notify();
     });
   }
 
@@ -178,7 +223,8 @@ class _VariantStockGridState extends State<VariantStockGrid> {
       hasErrors = true;
     }
 
-    if (isStockRequired) {
+    // While stock is tracked, every combination needs a count: a blank one would sell unlimited.
+    if (isStockRequired || widget.trackStock) {
       for (final v in _variants) {
         if (v.stockQuantity == null) {
           hasErrors = true;
@@ -375,7 +421,7 @@ class _VariantStockGridState extends State<VariantStockGrid> {
                     (List<int>.from(variant.optionIds)..sort()).join(',');
                 final label = _comboLabel(variant.optionIds);
                 final stockCtrl = _stockCtrls[key];
-                final priceCtrl = _priceCtrls[key];
+                final priceCtrl = _priceCtrls[key]!;
                 final skuCtrl = _skuCtrls[key];
 
                 final isMissingRequiredStock =
@@ -435,11 +481,11 @@ class _VariantStockGridState extends State<VariantStockGrid> {
                           controller: priceCtrl,
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
-                          decoration: InputDecoration(
-                            hintText: formatNaira(widget.basePrice),
+                          onTap: () => selectAllText(priceCtrl),
+                          decoration: const InputDecoration(
                             prefixText: '₦',
                             isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
+                            contentPadding: EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 8),
                           ),
                           onChanged: (v) {
@@ -450,7 +496,7 @@ class _VariantStockGridState extends State<VariantStockGrid> {
                                 optionIds: variant.optionIds,
                                 sku: variant.sku,
                                 priceOverride: p,
-                                price: p ?? widget.basePrice,
+                                price: p ?? _effectivePrice(variant.optionIds),
                                 stockQuantity: variant.stockQuantity,
                                 isAvailable: variant.isAvailable,
                                 lowStock: variant.lowStock,

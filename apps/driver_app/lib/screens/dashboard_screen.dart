@@ -61,7 +61,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     final auth = context.read<AuthStore>();
     final rider = safeMap(auth.user?['driver']);
     _active = rider['active'] == true;
-    _online = rider['online'] == true;
+    _online = (rider['online'] == true) || (rider['active'] == true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_reloadAll());
       unawaited(_startPings());
@@ -118,7 +118,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     final rider = safeMap(auth.user?['driver']);
     setState(() {
       _active = rider['active'] == true;
-      _online = rider['online'] == true;
+      _online = (rider['online'] == true) || (rider['active'] == true);
     });
   }
 
@@ -406,7 +406,6 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     if (widget.positionProvider != null) {
       return widget.positionProvider!();
     }
-    if (_lastKnownPosition != null) return _lastKnownPosition;
     try {
       final broadcastService = context.read<LocationBroadcastService?>();
       if (broadcastService?.currentPosition != null) {
@@ -487,26 +486,32 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     final authStore = context.read<AuthStore>();
     setState(() {
       _active = value;
-      _online = value ? _online : false;
+      _online = value;
       _togglingOnline = true;
       _onlineError = null;
     });
 
     // Immediately inform location broadcast service
     try {
-      context.read<LocationBroadcastService>().setActive(value);
+      context.read<LocationBroadcastService?>()?.setActive(value);
     } catch (_) {}
 
     final api = ApiService(token: authStore.token);
     try {
       await api.post('driver/online', {'active': value, 'online': value});
-      await authStore.refreshProfile(baseUrl: ApiService.baseUrl);
-      if (!mounted) return;
-      final rider = safeMap(authStore.user?['driver']);
-      setState(() {
-        _active = rider['active'] == true;
-        _online = rider['online'] == true;
-      });
+      try {
+        await authStore.refreshProfile(baseUrl: ApiService.baseUrl);
+        if (!mounted) return;
+        final rider = safeMap(authStore.user?['driver']);
+        setState(() {
+          _active = rider['active'] == true || value;
+          _online = (rider['online'] == true) || (rider['active'] == true) || value;
+        });
+      } catch (err) {
+        // The online/active toggle itself already succeeded server-side;
+        // keep the new state and just note that profile data may be stale.
+        debugPrint('dashboard_screen: refreshProfile after toggle failed: $err');
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -514,10 +519,17 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
         _online = prevOnline;
       });
       try {
-        context.read<LocationBroadcastService>().setActive(prevActive);
+        context.read<LocationBroadcastService?>()?.setActive(prevActive);
       } catch (_) {}
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update status: $err')),
+        SnackBar(
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to update status. Please try again.',
+            ),
+          ),
+        ),
       );
     } finally {
       if (mounted) {
@@ -529,6 +541,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthStore>();
+    final broadcastService = context.watch<LocationBroadcastService?>();
     final user = auth.user ?? <String, dynamic>{};
     final profile = safeMap(user['profile']);
     final rider = safeMap(user['driver']);
@@ -537,7 +550,13 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
     final rating = _readDouble(rider['rating']) ?? 0;
     final trips = _totalTrips;
     final isActive = _active ?? (rider['active'] == true);
-    final isOnline = _online ?? (rider['online'] == true);
+
+    final permError = isActive ? broadcastService?.permissionError : null;
+    final effectiveError = _onlineError ?? permError;
+    final isPermForever = broadcastService?.isPermissionDeniedForever ?? false;
+
+    // A rider is online when active and without GPS/location errors.
+    final isOnline = isActive && (effectiveError == null);
     final canGoOnline = _canGoOnline;
 
     final headerSubtitle = !isActive
@@ -600,34 +619,26 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
             ],
             bottom: SlideUpItem(
               index: 0,
-              child: Builder(
-                builder: (context) {
-                  final broadcastService = context.watch<LocationBroadcastService?>();
-                  final permError = (isActive || isOnline) ? broadcastService?.permissionError : null;
-                  final effectiveError = _onlineError ?? permError;
-                  final isPermForever = broadcastService?.isPermissionDeniedForever ?? false;
-                  return _DashboardHeader(
-                    name: name,
-                    trips: trips,
-                    rating: rating,
-                    isActive: isActive,
-                    isOnline: isOnline,
-                    toggling: _togglingOnline,
-                    canGoOnline: canGoOnline,
-                    error: effectiveError,
-                    fixErrorLabel: permError != null ? (isPermForever ? 'Settings' : 'Grant') : null,
-                    onFixError: permError != null
-                        ? () {
-                            if (isPermForever) {
-                              broadcastService?.openSettings();
-                            } else {
-                              broadcastService?.retryPermissions();
-                            }
-                          }
-                        : null,
-                    onToggle: _toggleOnline,
-                  );
-                },
+              child: _DashboardHeader(
+                name: name,
+                trips: trips,
+                rating: rating,
+                isActive: isActive,
+                isOnline: isOnline,
+                toggling: _togglingOnline,
+                canGoOnline: canGoOnline,
+                error: effectiveError,
+                fixErrorLabel: permError != null ? (isPermForever ? 'Settings' : 'Grant') : null,
+                onFixError: permError != null
+                    ? () {
+                        if (isPermForever) {
+                          broadcastService?.openSettings();
+                        } else {
+                          broadcastService?.retryPermissions();
+                        }
+                      }
+                    : null,
+                onToggle: _toggleOnline,
               ),
             ),
           ),
@@ -1464,14 +1475,16 @@ class _RideOfferCardState extends State<RideOfferCard> {
   }
 
   static int _readRemainingSeconds(Map<String, dynamic> offer) {
+    final maxWindow = _readInt(offer['offer_window_seconds']) ?? 45;
+    final safeMaxWindow = maxWindow < 0 ? 45 : maxWindow;
     final expiresAt = _parseDate(offer['offer_expires_at']);
     if (expiresAt != null) {
-      return expiresAt.difference(DateTime.now()).inSeconds.clamp(0, 25);
+      return expiresAt.difference(DateTime.now()).inSeconds.clamp(0, safeMaxWindow);
     }
     return (_readInt(offer['offer_remaining_seconds']) ??
             _readInt(offer['eta_seconds']) ??
-            25)
-        .clamp(0, 25);
+            45)
+        .clamp(0, safeMaxWindow);
   }
 
   @override
@@ -1490,25 +1503,19 @@ class _RideOfferCardState extends State<RideOfferCard> {
         _readDouble(offer['total']) ??
         0;
     final distance = _readDouble(offer['distance_km']);
-    final offerWindowSeconds = _readInt(offer['offer_window_seconds']) ?? 25;
+    final pickupDistance = _readDouble(offer['pickup_distance_km']);
+    final offerWindowSeconds = _readInt(offer['offer_window_seconds']) ?? 45;
     final packageDescription =
         (offer['package_description'] ?? '').toString().trim();
     final packageWeightKg = _readDouble(offer['package_weight_kg']);
     final recipientName = (offer['recipient_name'] ?? '').toString().trim();
-    final recipientPhone = (offer['recipient_phone'] ?? '').toString().trim();
     final deliveryInstructions =
         (offer['delivery_instructions'] ?? '').toString().trim();
     final roundTrip = offer['round_trip'] == true;
-    final isReadyImmediately = packageDescription
-            .toUpperCase()
-            .contains('READY IMMEDIATELY') ||
-        packageDescription.toLowerCase().contains('no prep wait') ||
-        offer['is_ready_immediately'] == true ||
-        offer['requires_prep'] == false;
+    final isReadyImmediately = offer['is_ready_immediately'] == true;
 
     final recipientParts = <String>[];
     if (recipientName.isNotEmpty) recipientParts.add(recipientName);
-    if (recipientPhone.isNotEmpty) recipientParts.add(recipientPhone);
     final recipientValue = recipientParts.join(' • ');
 
     String? weightLabel;
@@ -1599,11 +1606,20 @@ class _RideOfferCardState extends State<RideOfferCard> {
                       border: Border.all(
                           color: AppTheme.success.withValues(alpha: 0.3)),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 2,
                       children: const [
                         Icon(Icons.bolt_rounded, size: 16, color: AppTheme.success),
-                        SizedBox(width: 6),
+                        Text(
+                          'READY IMMEDIATELY',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.success,
+                          ),
+                        ),
                         Text(
                           'Immediate Pickup • No Kitchen Wait',
                           style: TextStyle(
@@ -1769,6 +1785,17 @@ class _RideOfferCardState extends State<RideOfferCard> {
                   ),
                   const SizedBox(height: 16),
                 ],
+                if (pickupDistance != null) ...[
+                  _OfferDetailRow(
+                    icon: Icons.near_me_rounded,
+                    label: 'Pickup Distance',
+                    // pickupDistance is straight-line km; apply the same 1.35
+                    // road-distance factor and 2.5 min/km pace the passenger
+                    // app's pickup ETA uses, so the two figures agree.
+                    value: '${pickupDistance.toStringAsFixed(1)} km to pickup (~${(pickupDistance * 1.35 * 2.5).round().clamp(1, 99)} min)',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _RideStopTile(
                   icon: Icons.my_location_rounded,
                   label: isMerchantOrder ? 'Merchant' : 'Pickup',
@@ -1905,10 +1932,12 @@ class _RideOfferCardState extends State<RideOfferCard> {
 
 class _OfferDetailRow extends StatelessWidget {
   const _OfferDetailRow({
+    this.icon,
     required this.label,
     required this.value,
   });
 
+  final IconData? icon;
   final String label;
   final String value;
 
@@ -1919,6 +1948,10 @@ class _OfferDetailRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (icon != null) ...[
+            Icon(icon, size: 16, color: AppTheme.primary),
+            const SizedBox(width: 8),
+          ],
           Text(
             label,
             style: const TextStyle(

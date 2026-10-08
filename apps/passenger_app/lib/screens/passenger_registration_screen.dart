@@ -1,19 +1,15 @@
 import 'package:core/api_client.dart';
-import 'package:core/config.dart';
-import 'package:core/api_exception.dart';
-import 'package:core/google_sign_in_config.dart';
 import 'package:core/logging/flutter_logger.dart';
+import 'package:core/social_auth.dart';
 import 'package:core/theme.dart';
+import 'package:core/utils/error_message.dart';
 import 'package:flutter/material.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
 
-import 'package:google_sign_in/google_sign_in.dart';
-import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'dart:io';
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:provider/provider.dart';
 import 'package:core/auth_store.dart';
 
@@ -37,12 +33,17 @@ class _PassengerRegistrationScreenState
   bool _loading = false;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
+  String _channel = 'whatsapp';
   String? _error;
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
 
-  final GoogleSignIn _googleSignIn = createGoogleSignIn();
+  static final RegExp _emailRegExp = RegExp(
+    r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$',
+  );
+
+  final SocialAuthService _socialAuthService = SocialAuthService();
 
   @override
   void initState() {
@@ -121,7 +122,7 @@ class _PassengerRegistrationScreenState
         stackTrace: stack,
       );
       if (!mounted) return;
-      final errorMessage = err is ApiException ? err.message : err.toString();
+      final errorMessage = userMessage(err);
       setState(() {
         _error = errorMessage;
       });
@@ -143,100 +144,23 @@ class _PassengerRegistrationScreenState
       return;
     }
 
-    await _submit('sms');
+    await _submit(_channel);
   }
 
   @override
   Widget build(BuildContext context) {
     return ResponsiveScaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFE8F6EC),
-              Colors.white,
-              Color(0xFFF3FBDD),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: FadeTransition(
-            opacity: _fadeAnimation,
-            child: SlideTransition(
-              position: _slideAnimation,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 20),
-                      // 3D Delivery Image
-                      Center(
-                        child: Image.network(
-                          'https://cdn3d.iconscout.com/3d/premium/thumb/delivery-bike-3d-icon-download-in-png-blend-fbx-gltf-file-formats--scooter-fast-shipping-logistics-pack-transportation-icons-7235504.png',
-                          width: 180,
-                          height: 180,
-                          fit: BoxFit.contain,
-                          errorBuilder: (context, error, stackTrace) {
-                            // Fallback to icon if image fails to load
-                            return Container(
-                              width: 120,
-                              height: 120,
-                              decoration: BoxDecoration(
-                                color: AppTheme.primary.withOpacity(0.1),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: const Icon(
-                                Icons.delivery_dining,
-                                size: 60,
-                                color: AppTheme.primary,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      Text(
-                        'Create Account',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.text,
-                            ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Join us today and start your delivery journey',
-                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                              color: AppTheme.muted,
-                            ),
-                      ),
-                      const SizedBox(height: 48),
-                      // Form Card
-                      Container(
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.05),
-                              blurRadius: 20,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
+      fullBleed: true,
+      body: AuthHeroScaffold(
+        fadeAnimation: _fadeAnimation,
+        slideAnimation: _slideAnimation,
+        heroTitle: 'Create\naccount',
+        heroSubtitle: 'Join us today and start your delivery journey.',
+        formCard: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
                             // Full Name
                             TextFormField(
                               controller: _nameCtrl,
@@ -307,10 +231,11 @@ class _PassengerRegistrationScreenState
                                 ),
                               ),
                               validator: (value) {
-                                if (value == null || value.trim().isEmpty) {
+                                final text = value?.trim() ?? '';
+                                if (text.isEmpty) {
                                   return 'Enter your email address';
                                 }
-                                if (!value.contains('@')) {
+                                if (!_emailRegExp.hasMatch(text)) {
                                   return 'Enter a valid email';
                                 }
                                 return null;
@@ -466,6 +391,119 @@ class _PassengerRegistrationScreenState
                                 return null;
                               },
                             ),
+                             const SizedBox(height: 16),
+                            // Verification Channel Selector
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Send verification code via',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.grey[700],
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () => setState(() => _channel = 'whatsapp'),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: _channel == 'whatsapp'
+                                                ? const Color(0xFF25D366).withValues(alpha: 0.12)
+                                                : Colors.grey.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: _channel == 'whatsapp'
+                                                  ? const Color(0xFF25D366)
+                                                  : Colors.transparent,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(
+                                                Icons.chat_bubble_outline,
+                                                size: 18,
+                                                color: _channel == 'whatsapp'
+                                                    ? const Color(0xFF25D366)
+                                                    : Colors.grey[700],
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                'WhatsApp',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: _channel == 'whatsapp'
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: _channel == 'whatsapp'
+                                                      ? const Color(0xFF075E54)
+                                                      : Colors.grey[700],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () => setState(() => _channel = 'sms'),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: _channel == 'sms'
+                                                ? AppTheme.primary.withValues(alpha: 0.12)
+                                                : Colors.grey.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: _channel == 'sms'
+                                                  ? AppTheme.primary
+                                                  : Colors.transparent,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(
+                                                Icons.sms_outlined,
+                                                size: 18,
+                                                color: _channel == 'sms'
+                                                    ? AppTheme.primary
+                                                    : Colors.grey[700],
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                'SMS',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: _channel == 'sms'
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: _channel == 'sms'
+                                                      ? AppTheme.primary
+                                                      : Colors.grey[700],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                             const SizedBox(height: 24),
                             // Create Account Button
                             SizedBox(
@@ -584,7 +622,8 @@ class _PassengerRegistrationScreenState
                                   child: Text(
                                     'OR',
                                     style: TextStyle(
-                                      color: AppTheme.muted.withOpacity(0.5),
+                                      color:
+                                          AppTheme.muted.withValues(alpha: 0.5),
                                       fontWeight: FontWeight.w600,
                                       fontSize: 12,
                                     ),
@@ -600,8 +639,8 @@ class _PassengerRegistrationScreenState
                                 if (kIsWeb || Platform.isAndroid)
                                   Expanded(
                                     child: _buildSocialButton(
-                                      icon: Image.network(
-                                        'https://cdn1.iconfinder.com/data/icons/google-s-logo/150/Google_Icons-09-512.png',
+                                      icon: Image.asset(
+                                        'assets/images/google_logo.png',
                                         width: 24,
                                         height: 24,
                                         errorBuilder:
@@ -613,7 +652,8 @@ class _PassengerRegistrationScreenState
                                       onTap: () => _handleSocialLogin('google'),
                                     ),
                                   ),
-                                if (kIsWeb || Platform.isIOS) ...[
+                                if (SocialAuthService
+                                    .isAppleAvailableOnCurrentPlatform) ...[
                                   if (kIsWeb || Platform.isAndroid)
                                     const SizedBox(width: 16),
                                   Expanded(
@@ -630,43 +670,38 @@ class _PassengerRegistrationScreenState
                           ],
                         ),
                       ),
-                      const SizedBox(height: 24),
-                      // Sign In Link
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Text(
-                            'Already have an account? ',
-                            style: TextStyle(color: AppTheme.muted),
-                          ),
-                          TextButton(
-                            onPressed: _loading
-                                ? null
-                                : () => Navigator.pushReplacementNamed(
-                                      context,
-                                      '/login',
-                                    ),
-                            style: TextButton.styleFrom(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4),
-                            ),
-                            child: const Text(
-                              'Sign in',
-                              style: TextStyle(
-                                color: AppTheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+        footer: [
+          const SizedBox(height: 24),
+          // Sign In Link
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                'Already have an account? ',
+                style: TextStyle(color: AppTheme.muted),
+              ),
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () => Navigator.pushReplacementNamed(
+                          context,
+                          '/login',
+                        ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+                child: const Text(
+                  'Sign in',
+                  style: TextStyle(
+                    color: AppTheme.primary,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ),
+          const SizedBox(height: 24),
+        ],
       ),
     );
   }
@@ -704,48 +739,35 @@ class _PassengerRegistrationScreenState
   }
 
   Future<void> _handleSocialLogin(String provider) async {
-    if (provider != 'google') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('$provider login is temporarily disabled.'),
-          backgroundColor: AppTheme.primary,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
 
-    setState(() => _loading = true);
+    final providerLabel = provider[0].toUpperCase() + provider.substring(1);
+
     try {
-      final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
-      if (googleUser == null) {
-        setState(() => _loading = false);
+      final socialAuth = await _socialAuthService.signIn(provider);
+      if (socialAuth == null) {
         return;
-      }
-
-      final GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
-      final String? idToken = googleAuth.idToken;
-
-      if (idToken == null) {
-        throw Exception('Failed to get ID token from Google');
       }
 
       final api = ApiClient(baseUrl: apiBase);
       final response = await api.post('/auth/social', {
-        'provider': 'google',
-        'token': idToken,
+        'provider': socialAuth.provider,
+        'token': socialAuth.token,
         'role': 'passenger',
       });
 
       if (!mounted) return;
 
-      if (response['action'] == 'require_phone') {
-        _showPhoneInputDialog(
-          'google',
-          idToken,
-          googleUser.email,
-          googleUser.displayName,
+      if (response['status'] == 'phone_required' ||
+          response['action'] == 'require_phone') {
+        showPhoneInputDialog(
+          socialAuth.provider,
+          socialAuth.token,
+          socialAuth.email,
+          socialAuth.name,
         );
         return;
       }
@@ -760,12 +782,15 @@ class _PassengerRegistrationScreenState
       }
     } catch (err, stack) {
       await FlutterLogger.logError(
-        'Google login failed',
-        details: {'error': err.toString()},
+        '$providerLabel login failed',
+        details: {
+          'provider': provider,
+          'error': err.toString(),
+        },
         stackTrace: stack,
       );
       if (mounted) {
-        setState(() => _error = 'Social login failed: ${err.toString()}');
+        setState(() => _error = 'Social login failed: ${userFacingError(err)}');
       }
     } finally {
       if (mounted) {
@@ -774,13 +799,14 @@ class _PassengerRegistrationScreenState
     }
   }
 
-  void _showPhoneInputDialog(
+  @visibleForTesting
+  void showPhoneInputDialog(
       String provider, String token, String? email, String? name) {
     final phoneCtrl = TextEditingController();
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         title: const Text('Phone Number Required'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -798,7 +824,7 @@ class _PassengerRegistrationScreenState
               ),
               if (name != null && email != null)
                 Text(
-                  email!,
+                  email,
                   style: TextStyle(fontSize: 13, color: Colors.grey[600]),
                 ),
               const Divider(height: 24),
@@ -818,13 +844,14 @@ class _PassengerRegistrationScreenState
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogCtx),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
             onPressed: () async {
               if (phoneCtrl.text.trim().isEmpty) return;
-              Navigator.pop(context);
+              final navigator = Navigator.of(context);
+              Navigator.pop(dialogCtx);
 
               setState(() => _loading = true);
               try {
@@ -845,12 +872,11 @@ class _PassengerRegistrationScreenState
                       .read<AuthStore>()
                       .loginWithToken(authToken, user);
                 }
-                Navigator.of(context)
-                    .pushNamedAndRemoveUntil('/home', (route) => false);
+                navigator.pushNamedAndRemoveUntil('/home', (route) => false);
               } catch (e) {
-                setState(() => _error = e.toString());
+                if (mounted) setState(() => _error = userMessage(e));
               } finally {
-                setState(() => _loading = false);
+                if (mounted) setState(() => _loading = false);
               }
             },
             child: const Text('Complete'),

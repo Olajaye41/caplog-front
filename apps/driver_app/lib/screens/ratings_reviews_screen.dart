@@ -7,17 +7,18 @@ import 'package:provider/provider.dart';
 import '../api_config.dart';
 import 'package:core/api_client.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/error_message.dart';
 
-class DriverRatingsReviewsScreen extends StatefulWidget {
-  const DriverRatingsReviewsScreen({super.key});
+class RiderRatingsReviewsScreen extends StatefulWidget {
+  const RiderRatingsReviewsScreen({super.key});
 
   @override
-  State<DriverRatingsReviewsScreen> createState() =>
-      _DriverRatingsReviewsScreenState();
+  State<RiderRatingsReviewsScreen> createState() =>
+      _RiderRatingsReviewsScreenState();
 }
 
-class _DriverRatingsReviewsScreenState
-    extends State<DriverRatingsReviewsScreen> {
+class _RiderRatingsReviewsScreenState
+    extends State<RiderRatingsReviewsScreen> {
   bool _loading = true;
   String? _error;
   double _average = 0;
@@ -67,7 +68,7 @@ class _DriverRatingsReviewsScreenState
         final name = passenger['full_name']?.toString() ??
             passenger['name']?.toString() ??
             profile['full_name']?.toString() ??
-            'Passenger';
+            'Customer';
         final comment = ride['passenger_review']?.toString();
         final tags = _readTags(ride['passenger_tags']);
         final date = _parseDate(ride['passenger_rated_at']) ??
@@ -108,7 +109,7 @@ class _DriverRatingsReviewsScreenState
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userMessage(err, fallback: 'Unable to load reviews right now.');
         _loading = false;
       });
     }
@@ -126,7 +127,7 @@ class _DriverRatingsReviewsScreenState
                   children: [
                     PremiumHeader(
                       title: 'Ratings & Reviews',
-                      subtitle: 'Passenger feedback from completed trips',
+                      subtitle: 'Customer feedback from completed deliveries',
                       onBack: () => Navigator.pop(context),
                       bottom: SlideUpItem(
                         index: 0,
@@ -147,16 +148,14 @@ class _DriverRatingsReviewsScreenState
                           padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
                           children: [
                             if (_error != null) ...[
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                margin: const EdgeInsets.only(bottom: 20),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.errorLight,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  _error!,
-                                  style: const TextStyle(color: AppTheme.error, fontWeight: FontWeight.w600),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 20),
+                                child: NetworkErrorNotice(
+                                  message: _error!,
+                                  onRetry: _load,
+                                  onSignIn: isAuthError(_error)
+                                      ? () => Navigator.pushNamed(context, '/login')
+                                      : null,
                                 ),
                               ),
                             ],
@@ -309,7 +308,7 @@ class _ReviewTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dateLabel = review.date == null
-        ? 'Completed trip'
+        ? 'Completed delivery'
         : '${review.date!.day}/${review.date!.month}/${review.date!.year}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
@@ -450,7 +449,7 @@ class _TipsCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          const Text('• Communicate clearly with passengers.', style: TextStyle(height: 1.5, fontWeight: FontWeight.w500)),
+          const Text('• Communicate clearly with customers.', style: TextStyle(height: 1.5, fontWeight: FontWeight.w500)),
           const Text('• Handle packages carefully and confirm delivery.', style: TextStyle(height: 1.5, fontWeight: FontWeight.w500)),
           const Text('• Be punctual and respectful.', style: TextStyle(height: 1.5, fontWeight: FontWeight.w500)),
           const Text('• Keep your bike and gear clean.', style: TextStyle(height: 1.5, fontWeight: FontWeight.w500)),

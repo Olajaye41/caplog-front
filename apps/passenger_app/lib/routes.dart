@@ -10,6 +10,7 @@ import 'screens/notifications_screen.dart';
 import 'screens/payment_methods_screen.dart';
 import 'screens/ride_history_screen.dart';
 import 'screens/safety_screen.dart';
+import 'screens/sos_screen.dart';
 import 'screens/terms_privacy_screen.dart';
 import 'screens/trip_completed_rating_screen.dart';
 import 'screens/ride_selection_screen.dart';
@@ -22,8 +23,10 @@ import 'screens/ride_detail_screen.dart';
 import 'screens/help_support_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/forgot_password_screen.dart';
-import 'screens/merchant_list_screen.dart';
-import 'screens/store_screen.dart';
+import 'screens/categories_screen.dart';
+import 'screens/marketplace_hub_screen.dart';
+import 'screens/merchant_profile_screen.dart';
+import 'screens/checkout_screen.dart';
 import 'screens/merchant_order_tracking_screen.dart';
 import 'screens/delivery_address_screen.dart';
 import 'widgets/passenger_nav_shell.dart';
@@ -44,9 +47,10 @@ final Map<String, WidgetBuilder> appRoutes = {
   '/menu': (_) => _shell(4, const PassengerMenuScreen()),
   '/edit-profile': (_) => _shell(4, const PassengerEditProfileScreen()),
   '/notifications': (_) => _shell(3, const PassengerNotificationsScreen()),
-  '/payments': (_) => _shell(2, const PassengerPaymentMethodsScreen()),
+  '/payments': (_) => _shell(4, const PassengerPaymentMethodsScreen()),
   '/history': (_) => _shell(1, const PassengerRideHistoryScreen()),
   '/safety': (_) => _shell(4, const PassengerSafetyScreen()),
+  '/sos': (_) => _shell(4, const SosScreen()),
   '/terms': (_) => const PassengerTermsPrivacyScreen(),
   '/trip-done': (_) => _shell(1, const TripCompletedRatingScreen()),
   '/ride-select': (_) => _shell(0, const RideSelectionScreen()),
@@ -56,8 +60,12 @@ final Map<String, WidgetBuilder> appRoutes = {
   '/live-tracking': (_) => _shell(0, const LiveTrackingScreen()),
   '/ride-detail': (_) => _shell(1, const RideDetailScreen()),
   '/help': (_) => const PassengerHelpSupportScreen(),
-  '/merchants': (_) => _shell(2, const MerchantListScreen()),
-  '/store': (_) => _shell(2, const StoreScreen()),
-  '/order-tracking': (_) => _shell(1, const MerchantOrderTrackingScreen()),
+  '/categories': (_) => _shell(2, const CategoriesScreen()),
+  '/shop': (_) => _shell(2, const CategoriesScreen()),
+  '/merchants': (_) => _shell(2, const MarketplaceHubScreen()),
+  '/merchant': (_) => _shell(2, const MerchantProfileScreen()),
+  '/store': (_) => _shell(2, const MerchantProfileScreen()),
+  '/checkout': (_) => const CheckoutScreen(),
+  '/order-tracking': (_) => _shell(2, const MerchantOrderTrackingScreen()),
   '/delivery-address': (_) => const DeliveryAddressScreen(),
 };

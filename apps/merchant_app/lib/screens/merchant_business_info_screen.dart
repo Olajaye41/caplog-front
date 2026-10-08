@@ -11,6 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:http/http.dart' as http;
 import '../api_config.dart';
+import '../providers/item_schema_provider.dart';
 import '../widgets/business_category_picker.dart';
 
 class MerchantBusinessInfoScreen extends StatefulWidget {
@@ -56,7 +57,7 @@ class _MerchantBusinessInfoScreenState
 
       // Fetch categories and profile in parallel
       final results = await Future.wait([
-        api.get('/merchant-categories').catchError((_) => api.get('/merchants?featured=true')),
+        api.get('/merchant-categories'),
         api.get('/merchant/profile'),
       ]);
 
@@ -112,48 +113,60 @@ class _MerchantBusinessInfoScreenState
     setState(() => _saving = true);
     try {
       final token = context.read<AuthStore>().token;
+      final api = ApiClient(baseUrl: apiBase, authToken: token);
 
-      // Use MultiPart request for images
-      final uri = Uri.parse('$apiBase/merchant/onboarding/profile');
-      final request = http.MultipartRequest('POST', uri)
-        ..headers['Authorization'] = 'Bearer $token'
-        ..headers['Accept'] = 'application/json'
-        ..fields['business_name'] = _nameCtrl.text
-        ..fields['address'] = _addressCtrl.text
-        ..fields['phone'] = _phoneCtrl.text
-        ..fields['description'] = _descCtrl.text
-        ..fields['lat'] = _lat!.toString()
-        ..fields['lng'] = _lng!.toString();
-      // Indexed keys: multipart fields can't repeat, and Laravel reads these as an array.
-      for (var i = 0; i < _categoryIds.length; i++) {
-        request.fields['business_category_ids[$i]'] = _categoryIds[i].toString();
-      }
+      final hasFiles = _logoFile != null || _bannerFile != null;
 
-      if (_logoFile != null) {
-        request.files
-            .add(await http.MultipartFile.fromPath('logo', _logoFile!.path));
-      }
-      if (_bannerFile != null) {
-        request.files.add(
-            await http.MultipartFile.fromPath('banner', _bannerFile!.path));
-      }
-
-      final response = await request.send();
-      final resBody = await response.stream.bytesToString();
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Business information updated')));
-        Navigator.pop(context);
+      if (!hasFiles) {
+        // No file uploads — JSON body reliably sends category arrays.
+        await api.post('/merchant/onboarding/profile', {
+          'business_name': _nameCtrl.text,
+          'address': _addressCtrl.text,
+          'phone': _phoneCtrl.text,
+          'description': _descCtrl.text,
+          'lat': _lat!,
+          'lng': _lng!,
+          'business_category_id': _categoryIds.first,
+          'business_category_ids': _categoryIds,
+        });
       } else {
-        throw Exception(resBody);
+        // File uploads present — fall back to multipart with PHP-style indexed keys.
+        final fields = <String, String>{
+          'business_name': _nameCtrl.text,
+          'address': _addressCtrl.text,
+          'phone': _phoneCtrl.text,
+          'description': _descCtrl.text,
+          'lat': _lat!.toString(),
+          'lng': _lng!.toString(),
+          'business_category_id': _categoryIds.first.toString(),
+        };
+        for (var i = 0; i < _categoryIds.length; i++) {
+          fields['business_category_ids[$i]'] = _categoryIds[i].toString();
+        }
+
+        final files = <http.MultipartFile>[];
+        if (_logoFile != null) {
+          files.add(await http.MultipartFile.fromPath('logo', _logoFile!.path));
+        }
+        if (_bannerFile != null) {
+          files.add(await http.MultipartFile.fromPath('banner', _bannerFile!.path));
+        }
+
+        await api.postMultipart('/merchant/onboarding/profile', fields, files: files);
       }
+
+      if (!mounted) return;
+      // Item rules follow the categories, so the item forms must not keep the old ones.
+      if (token != null) context.read<ItemSchemaProvider?>()?.fetchSchema(token, forceRefresh: true);
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Business information updated')));
+      Navigator.pop(context);
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(userMessage(e, fallback: 'Unable to save business info right now.'))));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 

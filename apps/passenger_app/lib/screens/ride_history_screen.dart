@@ -1,17 +1,24 @@
-import 'package:core/api_client.dart';
-import 'package:core/auth_store.dart';
-import 'package:core/theme.dart';
-import 'package:core/utils/error_message.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import 'package:core/api_client.dart';
+import 'package:core/auth_store.dart';
+import 'package:core/theme.dart';
+import 'package:core/ui_primitives.dart';
+import 'package:core/utils/error_message.dart';
+import 'package:core/models/menu_item.dart';
+import 'package:core/utils/money.dart';
+
 import '../api_config.dart';
 import '../services/passenger_badge_store.dart';
-import 'package:core/ui_primitives.dart';
+import '../providers/cart_notifier.dart';
 
 class PassengerRideHistoryScreen extends StatefulWidget {
-  const PassengerRideHistoryScreen({super.key});
+  const PassengerRideHistoryScreen({super.key, this.apiClient});
+
+  final ApiClient? apiClient;
 
   @override
   State<PassengerRideHistoryScreen> createState() =>
@@ -20,7 +27,6 @@ class PassengerRideHistoryScreen extends StatefulWidget {
 
 enum _HistoryFilter { all, completed, cancelled }
 
-/// A normalised entry that can represent either a ride or a merchant order.
 class _HistoryEntry {
   _HistoryEntry({
     required this.id,
@@ -32,6 +38,8 @@ class _HistoryEntry {
     required this.createdAt,
     this.driverName,
     this.merchantName,
+    this.merchantId,
+    this.items = const [],
     this.raw = const {},
   });
 
@@ -44,6 +52,8 @@ class _HistoryEntry {
   final DateTime createdAt;
   final String? driverName;
   final String? merchantName;
+  final int? merchantId;
+  final List<Map<String, dynamic>> items;
   final Map<String, dynamic> raw;
 
   bool get isMerchantOrder => type == 'merchant_order';
@@ -79,6 +89,12 @@ class _HistoryEntry {
 
     final createdAt = DateTime.tryParse(o['created_at']?.toString() ?? '') ??
         DateTime.fromMillisecondsSinceEpoch(0);
+    final rawItems = o['items'] as List? ?? [];
+    final itemsList = rawItems
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+
     return _HistoryEntry(
       id: o['id'] is int ? o['id'] : int.tryParse(o['id'].toString()) ?? 0,
       type: 'merchant_order',
@@ -88,22 +104,47 @@ class _HistoryEntry {
       total: parseAmount(o['total']),
       createdAt: createdAt,
       merchantName: o['merchant_name']?.toString(),
+      merchantId: o['merchant_id'] is int
+          ? o['merchant_id']
+          : int.tryParse(o['merchant_id']?.toString() ?? ''),
+      items: itemsList,
       raw: o,
     );
   }
 }
 
-class _PassengerRideHistoryScreenState
-    extends State<PassengerRideHistoryScreen> {
+class _PassengerRideHistoryScreenState extends State<PassengerRideHistoryScreen>
+    with SingleTickerProviderStateMixin {
+  late TabController _tabController;
   bool _loading = true;
   String? _error;
-  List<_HistoryEntry> _entries = const [];
+  List<_HistoryEntry> _rideEntries = const [];
+  List<_HistoryEntry> _orderEntries = const [];
   _HistoryFilter _filter = _HistoryFilter.all;
+  bool _initialTabApplied = false;
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 2, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialTabApplied) return;
+    _initialTabApplied = true;
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map && args['tab'] == 'orders') {
+      _tabController.index = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -115,542 +156,403 @@ class _PassengerRideHistoryScreenState
     if (token == null) {
       setState(() {
         _loading = false;
-        _error = 'Please login to see history.';
+        _error = 'Please login to see activity.';
       });
       context.read<PassengerBadgeStore>().setPendingTrips(0);
       return;
     }
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
-    try {
-      // Fetch rides and merchant orders in parallel
-      final results = await Future.wait([
-        api.get('/rides/history').catchError((_) => <String, dynamic>{}),
-        api
-            .get('/merchant-orders?per_page=50')
-            .catchError((_) => <String, dynamic>{}),
-      ]);
+    final api =
+        widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
+    List<_HistoryEntry>? rides;
+    List<_HistoryEntry>? orders;
+    Object? rideError;
+    Object? orderError;
 
-      final rideRes = results[0];
-      final orderRes = results[1];
+    await Future.wait<void>([
+      () async {
+        try {
+          rides = await _fetchRideEntries(api);
+        } catch (error) {
+          rideError = error;
+        }
+      }(),
+      () async {
+        try {
+          orders = await _fetchOrderEntries(api);
+        } catch (error) {
+          orderError = error;
+        }
+      }(),
+    ]);
 
-      final entries = <_HistoryEntry>[];
+    final nextRides = rides ?? _rideEntries;
+    final nextOrders = orders ?? _orderEntries;
 
-      if (rideRes is Map && rideRes['rides'] is List) {
-        for (final item in (rideRes['rides'] as List)) {
+    final pendingCount = nextRides.where((entry) {
+      final status = entry.status.toLowerCase();
+      return status != 'completed' && status != 'cancelled';
+    }).length;
+
+    final error = rideError ?? orderError;
+    final isPartial = error != null && (rideError == null || orderError == null);
+
+    if (!mounted) return;
+    setState(() {
+      _rideEntries = nextRides;
+      _orderEntries = nextOrders;
+      _loading = false;
+      _error = error == null
+          ? null
+          : '${isPartial ? 'Some history could not be refreshed. ' : ''}'
+              '${userFacingError(error)}';
+    });
+    context.read<PassengerBadgeStore>().setPendingTrips(pendingCount);
+  }
+
+  Future<List<_HistoryEntry>> _fetchRideEntries(ApiClient api) async {
+    final response = await api.get('/rides/history');
+    final entries = <_HistoryEntry>[];
+    if (response is Map && response['rides'] is List) {
+      for (final item in response['rides'] as List) {
+        if (item is Map) {
+          entries.add(_HistoryEntry.fromRide(
+            item.map((key, value) => MapEntry(key.toString(), value)),
+          ));
+        }
+      }
+    }
+    return entries;
+  }
+
+  Future<List<_HistoryEntry>> _fetchOrderEntries(ApiClient api) async {
+    final response = await api.get('/merchant-orders?per_page=50');
+    final entries = <_HistoryEntry>[];
+    if (response is Map) {
+      final orderList = response['orders'] ??
+          response['data'] ??
+          (response['order'] != null ? [response['order']] : null);
+      if (orderList is List) {
+        for (final item in orderList) {
           if (item is Map) {
-            entries.add(_HistoryEntry.fromRide(
-              item.map((k, v) => MapEntry(k.toString(), v)),
+            entries.add(_HistoryEntry.fromMerchantOrder(
+              item.map((key, value) => MapEntry(key.toString(), value)),
             ));
           }
         }
       }
-
-      if (orderRes is Map) {
-        final orderList = orderRes['orders'] ??
-            orderRes['data'] ??
-            (orderRes['order'] != null ? [orderRes['order']] : null);
-        if (orderList is List) {
-          for (final item in orderList) {
-            if (item is Map) {
-              entries.add(_HistoryEntry.fromMerchantOrder(
-                item.map((k, v) => MapEntry(k.toString(), v)),
-              ));
-            }
-          }
-        }
-      }
-
-      // Sort newest first
-      entries.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-
-      final pendingCount = entries
-          .where((e) {
-            final s = e.status.toLowerCase();
-            return s != 'completed' && s != 'delivered' && s != 'cancelled';
-          })
-          .length;
-
-      setState(() {
-        _entries = entries;
-        _loading = false;
-      });
-      context.read<PassengerBadgeStore>().setPendingTrips(pendingCount);
-    } catch (err) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = userFacingError(err);
-      });
-      context.read<PassengerBadgeStore>().setPendingTrips(0);
     }
+    return entries;
   }
 
-  List<_HistoryEntry> get _filteredEntries {
-    if (_filter == _HistoryFilter.all) return _entries;
-    return _entries.where((e) {
+  List<_HistoryEntry> _filterList(List<_HistoryEntry> source) {
+    if (_filter == _HistoryFilter.all) return source;
+    return source.where((e) {
       final s = e.status.toLowerCase();
       if (_filter == _HistoryFilter.completed) {
         return s == 'completed' || s == 'delivered';
       }
       if (_filter == _HistoryFilter.cancelled) {
-        return s == 'cancelled';
+        return s == 'cancelled' || s == 'declined';
       }
       return true;
     }).toList();
   }
 
-  void _handleEntryTap(_HistoryEntry e) {
+  void _handleRideTap(_HistoryEntry e) {
     final status = e.status.trim().toLowerCase();
-    if (e.isMerchantOrder) {
-      // Active merchant orders → order tracking; delivered/cancelled → receipt
-      if (status == 'delivered' || status == 'cancelled') {
-        _showReceipt(e);
-      } else {
-        Navigator.pushNamed(context, '/order-tracking', arguments: e.id);
-      }
+    if (status == 'completed' ||
+        status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'declined' ||
+        status == 'failed') {
+      Navigator.pushNamed(context, '/ride-detail', arguments: {'ride': e.raw});
+    } else if (status == 'requested' || status == 'pending') {
+      Navigator.pushNamed(context, '/ride-select', arguments: {'ride': e.raw});
     } else {
-      // Rides
-      if (status == 'completed') {
-        Navigator.pushNamed(context, '/ride-detail',
-            arguments: {'ride': e.raw});
-      } else if (status == 'requested') {
-        Navigator.pushNamed(context, '/ride-select', arguments: {'ride': e.raw});
-      } else {
-        Navigator.pushNamed(context, '/live-tracking',
-            arguments: {'ride': e.raw});
-      }
+      Navigator.pushNamed(context, '/live-tracking', arguments: {'ride': e.raw});
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final stats = _HistoryStats.from(_entries);
-    return ResponsiveScaffold(
-      body: Column(
-        children: [
-          PremiumHeader(
-            title: 'History',
-            subtitle: 'Rides & orders in one place',
-            onBack: () => Navigator.maybePop(context),
-            bottom: GradientCard(
-              colors: [
-                Colors.white.withValues(alpha: 0.15),
-                Colors.white.withValues(alpha: 0.05)
-              ],
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-              child: Row(
-                children: [
-                  _HeaderStat(
-                      label: 'Total', value: stats.total.toString()),
-                  _HeaderDivider(),
-                  _HeaderStat(
-                      label: 'Completed', value: stats.completed.toString()),
-                  _HeaderDivider(),
-                  _HeaderStat(
-                      label: 'Spent',
-                      value: stats.totalSpentFormatted,
-                      isMonetary: true),
-                ],
-              ),
-            ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: ShimmerLoader(height: 200))
-                : RefreshIndicator(
-                    onRefresh: _load,
-                    displacement: 20,
-                    color: AppTheme.primary,
-                    child: ListView(
-                      padding:
-                          const EdgeInsets.fromLTRB(16, 20, 16, 40),
-                      children: [
-                        if (_error != null)
-                          SurfaceCard(
-                            color: Colors.redAccent.withValues(alpha: 0.05),
-                            child: Text(_error!,
-                                style: const TextStyle(
-                                    color: Colors.redAccent)),
-                          ),
-                        _HistoryFilterChips(
-                          selected: _filter,
-                          onChanged: (v) =>
-                              setState(() => _filter = v ?? _filter),
-                        ),
-                        const SizedBox(height: 8),
-                        if (_filteredEntries.isEmpty)
-                          _buildEmptyState()
-                        else
-                          _GroupedEntryList(
-                            entries: _filteredEntries,
-                            onTap: _handleEntryTap,
-                            onReceipt: _showReceipt,
-                          ),
-                      ],
-                    ),
-                  ),
-          ),
-        ],
-      ),
-    );
+  void _handleOrderTap(_HistoryEntry e) {
+    final status = e.status.trim().toLowerCase();
+    if (status == 'delivered' || status == 'cancelled') {
+      _showReceipt(e);
+    } else {
+      Navigator.pushNamed(context, '/order-tracking', arguments: e.id);
+    }
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Column(
-        children: [
-          const SizedBox(height: 60),
-          Icon(Icons.history_toggle_off_rounded,
-              size: 64, color: AppTheme.muted.withValues(alpha: 0.3)),
-          const SizedBox(height: 24),
-          const Text('No history yet',
-              style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 18,
-                  color: AppTheme.muted)),
-          const SizedBox(height: 8),
-          const Text('Your rides and orders will appear here.',
-              style: TextStyle(color: AppTheme.muted)),
-          const SizedBox(height: 32),
-          ElevatedButton(onPressed: _load, child: const Text('Refresh')),
-        ],
-      ),
-    );
+  Future<void> _handleReorder(_HistoryEntry e) async {
+    final cart = context.read<CartNotifier>();
+    final merchantName = e.merchantName ?? 'Merchant';
+    final merchantId = e.merchantId ?? 0;
+
+    final token = context.read<AuthStore>().token;
+    final api = widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
+
+    try {
+      final res = await api.post('/merchant-orders/${e.id}/reorder', {});
+      if (res is Map && res['valid'] is List) {
+        final rawValid = res['valid'] as List;
+        final validItems = <CartItem>[];
+        for (final itemMap in rawValid) {
+          if (itemMap is Map) {
+            final mi = MenuItem(
+              id: itemMap['id'] ?? itemMap['menu_item_id'] ?? 0,
+              merchantId: merchantId,
+              name: itemMap['name']?.toString() ?? 'Item',
+              price: double.tryParse(itemMap['price']?.toString() ??
+                      itemMap['current_price']?.toString() ??
+                      '0') ??
+                  0.0,
+              imageUrl: itemMap['image_url']?.toString(),
+              category: itemMap['category']?.toString(),
+              isAvailable: true,
+            );
+            final qty = itemMap['quantity'] is int
+                ? itemMap['quantity'] as int
+                : (int.tryParse(itemMap['quantity']?.toString() ?? '1') ?? 1);
+            validItems.add(CartItem(menuItem: mi, quantity: qty));
+          }
+        }
+
+        if (validItems.isNotEmpty && mounted) {
+          cart.preloadFromReorder(merchantId, merchantName, validItems);
+          final unavail = res['unavailable'] as List? ?? [];
+          final msg = unavail.isNotEmpty
+              ? 'Reordered available items (${unavail.length} item unavailable)'
+              : 'Items from $merchantName added to cart!';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(msg), backgroundColor: AppTheme.primary),
+          );
+          Navigator.pushNamed(
+            context,
+            '/merchant',
+            arguments: {
+              'id': merchantId,
+              'business_name': merchantName,
+            },
+          );
+          return;
+        }
+      }
+    } catch (_) {
+      // Fall back to client-side preload if offline
+    }
+
+    if (e.items.isNotEmpty) {
+      final validItems = <CartItem>[];
+      for (final itemMap in e.items) {
+        final mi = MenuItem(
+          id: itemMap['menu_item_id'] ?? itemMap['id'] ?? 0,
+          merchantId: merchantId,
+          name: itemMap['name']?.toString() ?? 'Item',
+          price: double.tryParse(itemMap['price']?.toString() ?? '0') ?? 0.0,
+          isAvailable: true,
+        );
+        final qty = itemMap['quantity'] is int
+            ? itemMap['quantity'] as int
+            : (int.tryParse(itemMap['quantity']?.toString() ?? '1') ?? 1);
+        validItems.add(CartItem(menuItem: mi, quantity: qty));
+      }
+
+      cart.preloadFromReorder(merchantId, merchantName, validItems);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Items from $merchantName added to cart!'),
+            backgroundColor: AppTheme.primary,
+          ),
+        );
+        Navigator.pushNamed(
+          context,
+          '/merchant',
+          arguments: {
+            'id': merchantId,
+            'business_name': merchantName,
+          },
+        );
+      }
+    } else {
+      if (mounted) {
+        Navigator.pushNamed(
+          context,
+          '/merchant',
+          arguments: merchantId,
+        );
+      }
+    }
   }
 
   void _showReceipt(_HistoryEntry e) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      backgroundColor: Colors.transparent,
       builder: (_) => _ReceiptSheet(entry: e),
     );
   }
-}
-
-// ─── Header stat ─────────────────────────────────────────────────────────────
-
-class _HeaderStat extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool isMonetary;
-  const _HeaderStat(
-      {required this.label, required this.value, this.isMonetary = false});
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
+    final filteredRides = _filterList(_rideEntries);
+    final filteredOrders = _filterList(_orderEntries);
+
+    return ResponsiveScaffold(
+      body: Column(
         children: [
-          Text(value,
-              style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w900,
-                  fontSize: isMonetary ? 14 : 20,
-                  letterSpacing: -0.5)),
-          const SizedBox(height: 4),
-          Text(label.toUpperCase(),
-              style: const TextStyle(
-                  color: Colors.white60,
-                  fontSize: 8,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8)),
-        ],
-      ),
-    );
-  }
-}
-
-class _HeaderDivider extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) =>
-      Container(width: 1, height: 30, color: Colors.white.withValues(alpha: 0.15));
-}
-
-// ─── Filter chips ─────────────────────────────────────────────────────────────
-
-class _HistoryFilterChips extends StatelessWidget {
-  final _HistoryFilter selected;
-  final ValueChanged<_HistoryFilter?> onChanged;
-  const _HistoryFilterChips(
-      {required this.selected, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-          color: AppTheme.surfaceSubtle,
-          borderRadius: BorderRadius.circular(16)),
-      child: Row(
-        children: _HistoryFilter.values.map((f) {
-          final isSelected = selected == f;
-          final label = f.name[0].toUpperCase() + f.name.substring(1);
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => onChanged(f),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  color: isSelected ? Colors.white : Colors.transparent,
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: isSelected
-                      ? [
-                          BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.05),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4))
-                        ]
-                      : null,
-                ),
-                child: Center(
-                  child: Text(label,
-                      style: TextStyle(
-                          fontWeight: isSelected
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                          color: isSelected ? AppTheme.primary : AppTheme.muted,
-                          fontSize: 13)),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-}
-
-// ─── Grouped list ─────────────────────────────────────────────────────────────
-
-class _GroupedEntryList extends StatelessWidget {
-  final List<_HistoryEntry> entries;
-  final ValueChanged<_HistoryEntry> onTap;
-  final ValueChanged<_HistoryEntry> onReceipt;
-  const _GroupedEntryList(
-      {required this.entries, required this.onTap, required this.onReceipt});
-
-  @override
-  Widget build(BuildContext context) {
-    final groups = <String, List<_HistoryEntry>>{};
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final yesterday = today.subtract(const Duration(days: 1));
-
-    for (final e in entries) {
-      final day = DateTime(
-          e.createdAt.year, e.createdAt.month, e.createdAt.day);
-      final key = day == today
-          ? 'Today'
-          : (day == yesterday
-              ? 'Yesterday'
-              : DateFormat('MMMM d, yyyy').format(day));
-      groups.putIfAbsent(key, () => []).add(e);
-    }
-
-    return Column(
-      children: groups.keys.map((key) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 24, 0, 16),
-              child: Text(key.toUpperCase(),
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12,
-                      color: AppTheme.muted,
-                      letterSpacing: 1.2)),
-            ),
-            ...groups[key]!.asMap().entries.map((me) => SlideUpItem(
-                  index: me.key,
-                  child: _HistoryCard(
-                    entry: me.value,
-                    onTap: () => onTap(me.value),
-                    onReceipt: () => onReceipt(me.value),
+          PremiumHeader(
+            title: 'Activity',
+            subtitle: 'Review past trips and marketplace orders',
+            onBack: Navigator.canPop(context) ? () => Navigator.maybePop(context) : null,
+            bottom: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(24),
                   ),
-                )),
-          ],
-        );
-      }).toList(),
-    );
-  }
-}
-
-// ─── History card ─────────────────────────────────────────────────────────────
-
-class _HistoryCard extends StatelessWidget {
-  final _HistoryEntry entry;
-  final VoidCallback onTap;
-  final VoidCallback onReceipt;
-  const _HistoryCard(
-      {required this.entry, required this.onTap, required this.onReceipt});
-
-  @override
-  Widget build(BuildContext context) {
-    final e = entry;
-    final status = e.status;
-    final statusLower = status.toLowerCase();
-    final isCompleted = statusLower == 'completed' || statusLower == 'delivered';
-    final isCancelled = statusLower == 'cancelled';
-    final statusColor = isCompleted
-        ? AppTheme.secondary
-        : (isCancelled ? Colors.redAccent : AppTheme.primary);
-
-    return SurfaceCard(
-      padding: const EdgeInsets.all(20),
-      margin: const EdgeInsets.only(bottom: 16),
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              // Type badge
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: (e.isMerchantOrder
-                          ? AppTheme.primary
-                          : AppTheme.secondary)
-                      .withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
+              child: TabBar(
+                controller: _tabController,
+                indicator: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(24),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      e.isMerchantOrder
-                          ? Icons.storefront_rounded
-                          : Icons.local_shipping_rounded,
-                      size: 10,
-                      color: e.isMerchantOrder
-                          ? AppTheme.primary
-                          : AppTheme.secondary,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      e.isMerchantOrder ? 'ORDER' : 'RIDE',
-                      style: TextStyle(
-                          color: e.isMerchantOrder
-                              ? AppTheme.primary
-                              : AppTheme.secondary,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 9,
-                          letterSpacing: 0.5),
-                    ),
-                  ],
+                indicatorSize: TabBarIndicatorSize.tab,
+                labelColor: AppTheme.primary,
+                unselectedLabelColor: Colors.white,
+                labelStyle: GoogleFonts.inter(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
                 ),
+                unselectedLabelStyle: GoogleFonts.inter(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
+                dividerColor: Colors.transparent,
+                tabs: const [
+                  Tab(text: 'Deliveries'),
+                  Tab(text: 'Orders'),
+                ],
               ),
-              const SizedBox(width: 8),
-              _StatusBadge(label: status, color: statusColor),
-              const Spacer(),
-              Text(_formatMoney(e.total),
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 18,
-                      letterSpacing: -0.5)),
-            ],
+            ),
           ),
-          const SizedBox(height: 16),
-          _RoutePath(from: e.fromLabel, to: e.toLabel),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Text(
-                e.isMerchantOrder
-                    ? (e.merchantName ?? 'Store order')
-                    : (e.driverName ?? 'Delivery #${e.id}'),
-                style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                    color: AppTheme.textSecondary),
+        ),
+      ),
+      if (_error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: NetworkErrorNotice(
+                message: _error!,
+                onRetry: _load,
+                onSignIn: isAuthError(_error)
+                    ? () => Navigator.pushNamed(context, '/login')
+                    : null,
               ),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: onReceipt,
-                icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                label: const Text('Receipt',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 12)),
-                style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.muted,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12),
-                  backgroundColor: AppTheme.surfaceSubtle,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
+            ),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 800),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: _HistoryFilterChips(
+                  selected: _filter,
+                  onChanged: (v) => setState(() => _filter = v ?? _filter),
                 ),
               ),
-            ],
+            ),
+          ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: _loading && _rideEntries.isEmpty && _orderEntries.isEmpty
+                    ? const Center(child: ShimmerLoader(height: 200))
+                    : TabBarView(
+                        controller: _tabController,
+                        children: [
+                          _buildTripsTab(filteredRides),
+                          _buildOrdersTab(filteredOrders),
+                        ],
+                      ),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
-}
 
-class _StatusBadge extends StatelessWidget {
-  final String label;
-  final Color color;
-  const _StatusBadge({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8)),
-      child: Text(label.toUpperCase(),
-          style: TextStyle(
-              color: color,
-              fontWeight: FontWeight.w900,
-              fontSize: 10,
-              letterSpacing: 0.5)),
+  Widget _buildTripsTab(List<_HistoryEntry> rides) {
+    return RefreshIndicator(
+      onRefresh: _load,
+      color: AppTheme.primary,
+      child: rides.isEmpty
+          ? _buildEmptyState('No deliveries found', 'Your completed deliveries will show here.')
+          : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+              itemCount: rides.length,
+              itemBuilder: (context, i) {
+                final e = rides[i];
+                return _RideCard(entry: e, onTap: () => _handleRideTap(e));
+              },
+            ),
     );
   }
-}
 
-class _RoutePath extends StatelessWidget {
-  final String from;
-  final String to;
-  const _RoutePath({required this.from, required this.to});
+  Widget _buildOrdersTab(List<_HistoryEntry> orders) {
+    return RefreshIndicator(
+      onRefresh: _load,
+      color: AppTheme.primary,
+      child: orders.isEmpty
+          ? _buildEmptyState('No orders found', 'Your marketplace orders will appear here.')
+          : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+              itemCount: orders.length,
+              itemBuilder: (context, i) {
+                final e = orders[i];
+                return _OrderCard(
+                  entry: e,
+                  onTap: () => _handleOrderTap(e),
+                  onReorder: () => _handleReorder(e),
+                  onReceipt: () => _showReceipt(e),
+                );
+              },
+            ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Row(
+  Widget _buildEmptyState(String title, String subtitle) {
+    return ListView(
       children: [
-        Column(
-          children: [
-            const Icon(Icons.trip_origin_rounded,
-                size: 14, color: AppTheme.primary),
-            Container(
-                width: 2,
-                height: 20,
-                color: AppTheme.border.withValues(alpha: 0.5)),
-            const Icon(Icons.location_on_rounded,
-                size: 14, color: AppTheme.secondary),
-          ],
-        ),
-        const SizedBox(width: 16),
-        Expanded(
+        const SizedBox(height: 60),
+        Center(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(from,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600)),
+              Icon(
+                Icons.history_toggle_off_rounded,
+                size: 64,
+                color: AppTheme.muted.withValues(alpha: 0.3),
+              ),
               const SizedBox(height: 16),
-              Text(to,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600)),
+              Text(
+                title,
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 17,
+                  color: AppTheme.muted,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                subtitle,
+                style: GoogleFonts.inter(
+                  color: AppTheme.muted,
+                  fontSize: 13,
+                ),
+              ),
             ],
           ),
         ),
@@ -659,159 +561,487 @@ class _RoutePath extends StatelessWidget {
   }
 }
 
-// ─── Receipt sheet ────────────────────────────────────────────────────────────
+class _HistoryFilterChips extends StatelessWidget {
+  final _HistoryFilter selected;
+  final ValueChanged<_HistoryFilter?> onChanged;
+
+  const _HistoryFilterChips({
+    required this.selected,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: _HistoryFilter.values.map((f) {
+        final isSelected = selected == f;
+        final label = f == _HistoryFilter.all
+            ? 'All'
+            : (f == _HistoryFilter.completed ? 'Completed' : 'Cancelled');
+
+        return Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: ChoiceChip(
+              label: Center(
+                child: Text(
+                  label,
+                  style: GoogleFonts.inter(
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    fontSize: 12,
+                    color: isSelected ? Colors.white : AppTheme.text,
+                  ),
+                ),
+              ),
+              selected: isSelected,
+              selectedColor: AppTheme.primary,
+              backgroundColor: Colors.white,
+              side: BorderSide(
+                color: isSelected ? AppTheme.primary : AppTheme.borderLight,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              onSelected: (_) => onChanged(f),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+class _RideCard extends StatelessWidget {
+  final _HistoryEntry entry;
+  final VoidCallback onTap;
+
+  const _RideCard({required this.entry, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = entry.status.toLowerCase() == 'completed'
+        ? AppTheme.primary
+        : (entry.status.toLowerCase() == 'cancelled'
+            ? AppTheme.error
+            : AppTheme.accent);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppTheme.rMd),
+        border: Border.all(color: AppTheme.borderLight),
+        boxShadow: AppTheme.shadowSm,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(AppTheme.rMd),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppTheme.rMd),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.directions_car_rounded,
+                            color: AppTheme.primary, size: 20),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Delivery #${entry.id}',
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                            color: AppTheme.text,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        entry.status.toUpperCase(),
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.circle, color: AppTheme.primary, size: 10),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        entry.fromLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.square, color: AppTheme.accent, size: 10),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        entry.toLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Divider(height: 1),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      DateFormat('MMM d, yyyy • h:mm a').format(entry.createdAt),
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: AppTheme.muted),
+                    ),
+                    Text(
+                      formatNaira(entry.total),
+                      style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OrderCard extends StatelessWidget {
+  final _HistoryEntry entry;
+  final VoidCallback onTap;
+  final VoidCallback onReorder;
+  final VoidCallback onReceipt;
+
+  const _OrderCard({
+    required this.entry,
+    required this.onTap,
+    required this.onReorder,
+    required this.onReceipt,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final status = entry.status.toLowerCase();
+    final isDelivered = status == 'delivered';
+    final isCancelled = status == 'cancelled' || status == 'declined';
+    final statusColor = isDelivered
+        ? AppTheme.primary
+        : (isCancelled ? AppTheme.error : AppTheme.accent);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppTheme.rMd),
+        border: Border.all(color: AppTheme.borderLight),
+        boxShadow: AppTheme.shadowSm,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(AppTheme.rMd),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppTheme.rMd),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.storefront_rounded,
+                            color: AppTheme.primary, size: 20),
+                        const SizedBox(width: 8),
+                        Text(
+                          entry.merchantName ?? 'Vendor Order',
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                            color: AppTheme.text,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        entry.status.toUpperCase(),
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  entry.items.isNotEmpty
+                      ? entry.items.map((i) {
+                          final q = i['quantity'] ?? 1;
+                          final name = i['name'] ?? 'Item';
+                          final opts = (i['options_summary'] ?? '').toString();
+                          return opts.isNotEmpty ? '$q' 'x $name ($opts)' : '$q' 'x $name';
+                        }).join(', ')
+                      : 'Order #${entry.id}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: AppTheme.muted,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.location_on_outlined,
+                        size: 14, color: AppTheme.muted),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        entry.toLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 11, color: AppTheme.muted),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Divider(height: 1),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatNaira(entry.total),
+                      style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: onReceipt,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            minimumSize: const Size(50, 24),
+                          ),
+                          child: const Text('Receipt'),
+                        ),
+                        const SizedBox(width: 6),
+                        ElevatedButton.icon(
+                          onPressed: onReorder,
+                          icon: const Icon(Icons.replay_rounded, size: 14),
+                          label: const Text('Reorder'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            minimumSize: const Size(60, 28),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _ReceiptSheet extends StatelessWidget {
   final _HistoryEntry entry;
+
   const _ReceiptSheet({required this.entry});
 
   @override
   Widget build(BuildContext context) {
-    final e = entry;
-    final r = e.raw;
-    return SheetSurface(
-      padding: const EdgeInsets.all(24),
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.rXl)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Text(
-              e.isMerchantOrder ? 'ORDER RECEIPT' : 'TRANSACTION RECEIPT',
-              style: const TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12,
-                  color: AppTheme.muted,
-                  letterSpacing: 2),
+          const SheetHandle(),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Receipt #${entry.id}',
+                style: GoogleFonts.inter(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.text,
+                ),
+              ),
+              Text(
+                DateFormat('MMM d, yyyy').format(entry.createdAt),
+                style: GoogleFonts.inter(fontSize: 12, color: AppTheme.muted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          LabeledValue(
+            label: 'Vendor',
+            value: entry.merchantName ?? entry.fromLabel,
+          ),
+          const SizedBox(height: 8),
+          LabeledValue(label: 'Delivery Address', value: entry.toLabel),
+          const SizedBox(height: 8),
+          LabeledValue(label: 'Status', value: entry.status.toUpperCase()),
+          if (entry.items.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 12),
+            Text(
+              'Items',
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+              ),
             ),
-          ),
-          const SizedBox(height: 24),
-          _ReceiptField(
-              label: 'Total', value: _formatMoney(e.total), isTotal: true),
-          const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Divider()),
-          if (e.isMerchantOrder) ...[ 
-            _ReceiptField(
-                label: 'Subtotal', value: _formatMoney(r['subtotal'])),
-            _ReceiptField(
-                label: 'Delivery Fee',
-                value: _formatMoney(r['delivery_fee'])),
-            _ReceiptField(label: 'Merchant', value: e.merchantName ?? '--'),
-          ] else ...[
-            _ReceiptField(
-                label: 'Base Fare', value: _formatMoney(r['fare'])),
-            _ReceiptField(
-                label: 'Discount',
-                value: '- ${_formatMoney(r['promo_discount'])}',
-                color: AppTheme.secondary),
-            _ReceiptField(
-                label: 'Distance',
-                value: r['distance_km'] != null
-                    ? '${r['distance_km']} km'
-                    : '--'),
+            const SizedBox(height: 8),
+            ...entry.items.map(
+              (it) {
+                final opts = (it['options_summary'] ?? '').toString();
+                final notes = (it['notes'] ?? '').toString();
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${it['quantity'] ?? 1}x ${it['name'] ?? 'Item'}',
+                              style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500),
+                            ),
+                            if (opts.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  opts,
+                                  style: GoogleFonts.inter(fontSize: 11, color: AppTheme.muted),
+                                ),
+                              ),
+                            if (notes.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  'Note: $notes',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontStyle: FontStyle.italic,
+                                    color: AppTheme.muted,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        '₦${it['price'] ?? ''}',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ],
-          _ReceiptField(
-              label: 'Date',
-              value: _formatDate(r['created_at']?.toString())),
-          const SizedBox(height: 32),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context),
-            style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 18),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16))),
-            child: const Text('Close',
-                style: TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Paid',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 16,
+                ),
+              ),
+              Text(
+                formatNaira(entry.total),
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 18,
+                  color: AppTheme.primary,
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
-}
-
-class _ReceiptField extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool isTotal;
-  final Color? color;
-  const _ReceiptField(
-      {required this.label,
-      required this.value,
-      this.isTotal = false,
-      this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style: TextStyle(
-                  color: isTotal ? AppTheme.text : AppTheme.muted,
-                  fontWeight:
-                      isTotal ? FontWeight.w800 : FontWeight.w600,
-                  fontSize: isTotal ? 16 : 14)),
-          Text(value,
-              style: TextStyle(
-                  color: color ?? AppTheme.text,
-                  fontWeight: FontWeight.w900,
-                  fontSize: isTotal ? 22 : 14)),
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Stats ────────────────────────────────────────────────────────────────────
-
-class _HistoryStats {
-  final int total;
-  final int completed;
-  final double totalSpent;
-
-  _HistoryStats(
-      {required this.total,
-      required this.completed,
-      required this.totalSpent});
-
-  factory _HistoryStats.from(List<_HistoryEntry> entries) {
-    final total = entries.length;
-    final completed = entries.where((e) {
-      final s = e.status.toLowerCase();
-      return s == 'completed' || s == 'delivered';
-    }).length;
-    final spent = entries.fold(0.0, (sum, e) {
-      final s = e.status.toLowerCase();
-      if (s == 'completed' || s == 'delivered') return sum + e.total;
-      return sum;
-    });
-    return _HistoryStats(
-        total: total, completed: completed, totalSpent: spent);
-  }
-
-  String get totalSpentFormatted {
-    final formatter =
-        NumberFormat.currency(symbol: '₦', decimalDigits: 0);
-    return formatter.format(totalSpent);
-  }
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-String _formatDate(String? iso) {
-  if (iso == null) return '';
-  final parsed = DateTime.tryParse(iso);
-  if (parsed == null) return iso;
-  return DateFormat('MMM d, yyyy • h:mm a').format(parsed);
-}
-
-String _formatMoney(dynamic value) {
-  double amount = 0;
-  if (value is num) amount = value.toDouble();
-  if (value is String) amount = double.tryParse(value) ?? 0;
-  final formatter = NumberFormat.currency(symbol: '₦', decimalDigits: 0);
-  return formatter.format(amount);
 }

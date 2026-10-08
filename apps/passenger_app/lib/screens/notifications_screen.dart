@@ -14,7 +14,9 @@ import '../services/passenger_badge_store.dart';
 import 'package:core/ui_primitives.dart';
 
 class PassengerNotificationsScreen extends StatefulWidget {
-  const PassengerNotificationsScreen({super.key});
+  const PassengerNotificationsScreen({super.key, this.apiClient});
+
+  final ApiClient? apiClient;
 
   @override
   State<PassengerNotificationsScreen> createState() =>
@@ -58,7 +60,7 @@ class _PassengerNotificationsScreenState
       context.read<PassengerBadgeStore>().setUnreadNotifications(0);
       return;
     }
-    final api = ApiClient(baseUrl: apiBase, authToken: token);
+    final api = _apiClient(token);
     try {
       final res = await api.get('/notifications');
       if (!mounted) return;
@@ -86,7 +88,6 @@ class _PassengerNotificationsScreenState
         _error = userFacingError(err);
         _loading = false;
       });
-      context.read<PassengerBadgeStore>().setUnreadNotifications(0);
     }
   }
 
@@ -134,6 +135,16 @@ class _PassengerNotificationsScreenState
   }
 
   Future<void> _markAllRead() async {
+    if (!_notifications.any((notification) => notification['unread'] == true)) {
+      return;
+    }
+    final auth = context.read<AuthStore>();
+    if (auth.token == null) return;
+
+    final previous = _notifications
+        .map((notification) =>
+            Map<String, dynamic>.from(safeMap(notification)))
+        .toList(growable: false);
     setState(() {
       _notifications = _notifications.map((n) {
         final copy = Map<String, dynamic>.from(safeMap(n));
@@ -142,12 +153,35 @@ class _PassengerNotificationsScreenState
       }).toList();
     });
     context.read<PassengerBadgeStore>().clearUnreadNotifications();
-    final auth = context.read<AuthStore>();
-    if (auth.token != null) {
-      try {
-        final api = ApiClient(baseUrl: apiBase, authToken: auth.token);
-        await api.post('/notifications/read/all', {});
-      } catch (_) {}
+    try {
+      final api = _apiClient(auth.token!);
+      await api.post('/notifications/read/all', {});
+    } catch (error) {
+      if (!mounted) return;
+      final previousById = {
+        for (final notification in previous) notification['id']: notification,
+      };
+      setState(() {
+        _notifications = _notifications.map((n) {
+          final prev = previousById[n['id']];
+          if (prev == null) return n;
+          final copy = Map<String, dynamic>.from(safeMap(n));
+          copy['unread'] = prev['unread'];
+          return copy;
+        }).toList();
+      });
+      final restoredUnread =
+          _notifications.where((n) => n['unread'] == true).length;
+      context
+          .read<PassengerBadgeStore>()
+          .setUnreadNotifications(restoredUnread);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            userMessage(error, fallback: 'Unable to mark notifications as read right now.'),
+          ),
+        ),
+      );
     }
   }
 
@@ -169,7 +203,7 @@ class _PassengerNotificationsScreenState
     _applySetting(section, id, enabled);
     setState(() => _updatingPreferenceKey = key);
 
-    final api = ApiClient(baseUrl: apiBase, authToken: auth.token);
+    final api = _apiClient(auth.token!);
     try {
       await api.post('/notifications/preferences', {
         'section': section,
@@ -180,7 +214,10 @@ class _PassengerNotificationsScreenState
       if (!mounted) return;
       _restoreSettings(section, previous);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update preferences: ${userFacingError(err)}')),
+        SnackBar(
+          content:
+              Text(userMessage(err, fallback: 'Unable to update preferences right now.')),
+        ),
       );
     } finally {
       if (mounted) {
@@ -196,6 +233,9 @@ class _PassengerNotificationsScreenState
         .map((item) => Map<String, dynamic>.from(safeMap(item)))
         .toList(growable: false);
   }
+
+  ApiClient _apiClient(String token) =>
+      widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
 
   void _restoreSettings(String section, List<Map<String, dynamic>> values) {
     setState(() {
@@ -240,35 +280,68 @@ class _PassengerNotificationsScreenState
             actions: [
               IconButton(
                 onPressed: _markAllRead,
-                icon: const Icon(Icons.done_all_rounded, color: Colors.white, size: 22),
+                icon: const Icon(Icons.done_all_rounded,
+                    color: Colors.white, size: 22),
                 tooltip: 'Mark all as read',
               ),
               IconButton(
                 onPressed: () => _showNotificationSettings(context),
-                icon: const Icon(Icons.settings_suggest_rounded, color: Colors.white, size: 22),
+                icon: const Icon(Icons.settings_suggest_rounded,
+                    color: Colors.white, size: 22),
                 tooltip: 'Settings',
               ),
             ],
           ),
           Expanded(
-            child: _loading
+            child: _loading && _notifications.isEmpty
                 ? _buildLoader()
                 : RefreshIndicator(
                     onRefresh: _loadAll,
                     displacement: 20,
                     color: AppTheme.primary,
                     child: _notifications.isEmpty
-                        ? _buildEmptyState()
+                        ? (_error != null
+                            ? ListView(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 20, 16, 32),
+                                children: [
+                                  NetworkErrorNotice(
+                                    message: _error!,
+                                    onRetry: _loadAll,
+                                    onSignIn: isAuthError(_error)
+                                        ? () => Navigator.pushNamed(
+                                            context, '/login')
+                                        : null,
+                                  ),
+                                ],
+                              )
+                            : _buildEmptyState())
                         : ListView.separated(
                             padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
-                            itemCount: _notifications.length,
-                            separatorBuilder: (_, __) => const SizedBox(height: 12),
+                            itemCount: _notifications.length +
+                                (_error == null ? 0 : 1),
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 12),
                             itemBuilder: (context, index) {
+                              if (_error != null && index == 0) {
+                                return NetworkErrorNotice(
+                                  message: _error!,
+                                  stale: true,
+                                  onRetry: _loadAll,
+                                  onSignIn: isAuthError(_error)
+                                      ? () => Navigator.pushNamed(
+                                          context, '/login')
+                                      : null,
+                                );
+                              }
+                              final notificationIndex =
+                                  index - (_error == null ? 0 : 1);
                               return SlideUpItem(
-                                index: index,
+                                index: notificationIndex,
                                 child: _NotificationCard(
-                                  data: _notifications[index],
-                                  onTap: () => _handleNotificationTap(_notifications[index]),
+                                  data: _notifications[notificationIndex],
+                                  onTap: () => _handleNotificationTap(
+                                      _notifications[notificationIndex]),
                                 ),
                               );
                             },
@@ -301,6 +374,8 @@ class _PassengerNotificationsScreenState
   }
 
   Widget _buildEmptyState() {
+    final error = _error;
+    final hasError = error != null;
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -308,20 +383,27 @@ class _PassengerNotificationsScreenState
           Container(
             padding: const EdgeInsets.all(32),
             decoration: BoxDecoration(
-              color: AppTheme.primarySoft,
+              color: hasError ? AppTheme.errorLight : AppTheme.primarySoft,
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.notifications_none_rounded, size: 64, color: AppTheme.primary),
+            child: Icon(
+              hasError
+                  ? Icons.error_outline_rounded
+                  : Icons.notifications_none_rounded,
+              size: 64,
+              color: hasError ? AppTheme.error : AppTheme.primary,
+            ),
           ),
           const SizedBox(height: 24),
-          const Text(
-            'Stay tuned!',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+          Text(
+            hasError ? 'Unable to load notifications' : 'Stay tuned!',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
           ),
           const SizedBox(height: 8),
-          const Text(
-            'You have no new notifications.',
-            style: TextStyle(color: AppTheme.muted),
+          Text(
+            error ?? 'You have no new notifications.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppTheme.muted),
           ),
           const SizedBox(height: 32),
           ElevatedButton(
@@ -338,10 +420,11 @@ class _PassengerNotificationsScreenState
       setState(() {
         notification['unread'] = false;
       });
+      context.read<PassengerBadgeStore>().decrementUnreadNotifications();
       final auth = context.read<AuthStore>();
       if (auth.token != null) {
         try {
-          final api = ApiClient(baseUrl: apiBase, authToken: auth.token);
+          final api = _apiClient(auth.token!);
           await api.post('/notifications/${notification["id"]}/read', {});
         } catch (_) {}
       }
@@ -366,7 +449,8 @@ class _PassengerNotificationsScreenState
                     padding: EdgeInsets.symmetric(vertical: 20),
                     child: Text(
                       'Notification Preferences',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+                      style:
+                          TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
                     ),
                   ),
                   Expanded(
@@ -417,7 +501,11 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 12, left: 4),
       child: Text(
         title.toUpperCase(),
-        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: AppTheme.muted, letterSpacing: 1.1),
+        style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+            color: AppTheme.muted,
+            letterSpacing: 1.1),
       ),
     );
   }
@@ -446,7 +534,8 @@ class _SettingsList extends StatelessWidget {
             _ModernSettingTile(
               option: options[i],
               updating: updatingKey == '$section:${options[i]['id']}',
-              onToggle: (val) => onToggle(section, options[i]['id'].toString(), val),
+              onToggle: (val) =>
+                  onToggle(section, options[i]['id'].toString(), val),
             ),
             if (i != options.length - 1)
               const Divider(height: 0, indent: 20, endIndent: 20),
@@ -472,11 +561,14 @@ class _ModernSettingTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = option['enabled'] == true;
     return ListTile(
-      title: Text(option['title']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-      subtitle: option['description'] != null ? Text(option['description'], style: const TextStyle(fontSize: 12)) : null,
+      title: Text(option['title']?.toString() ?? '',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+      subtitle: option['description'] != null
+          ? Text(option['description'], style: const TextStyle(fontSize: 12))
+          : null,
       trailing: Switch.adaptive(
         value: enabled,
-        activeColor: AppTheme.primary,
+        activeThumbColor: AppTheme.primary,
         onChanged: updating ? null : onToggle,
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -509,10 +601,12 @@ class _NotificationCard extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: (unread ? AppTheme.primary : AppTheme.muted).withValues(alpha: 0.1),
+              color: (unread ? AppTheme.primary : AppTheme.muted)
+                  .withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(iconData, color: unread ? AppTheme.primary : AppTheme.muted, size: 24),
+            child: Icon(iconData,
+                color: unread ? AppTheme.primary : AppTheme.muted, size: 24),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -525,9 +619,11 @@ class _NotificationCard extends StatelessWidget {
                       child: Text(
                         title,
                         style: TextStyle(
-                          fontWeight: unread ? FontWeight.w800 : FontWeight.w700,
+                          fontWeight:
+                              unread ? FontWeight.w800 : FontWeight.w700,
                           fontSize: 16,
-                          color: unread ? AppTheme.text : AppTheme.textSecondary,
+                          color:
+                              unread ? AppTheme.text : AppTheme.textSecondary,
                         ),
                       ),
                     ),
@@ -536,7 +632,8 @@ class _NotificationCard extends StatelessWidget {
                         width: 8,
                         height: 8,
                         margin: const EdgeInsets.only(left: 8),
-                        decoration: const BoxDecoration(color: AppTheme.accent, shape: BoxShape.circle),
+                        decoration: const BoxDecoration(
+                            color: AppTheme.accent, shape: BoxShape.circle),
                       ),
                   ],
                 ),
@@ -554,7 +651,10 @@ class _NotificationCard extends StatelessWidget {
                 const SizedBox(height: 10),
                 Text(
                   timeLabel,
-                  style: const TextStyle(color: AppTheme.muted, fontSize: 12, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                      color: AppTheme.muted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600),
                 ),
               ],
             ),

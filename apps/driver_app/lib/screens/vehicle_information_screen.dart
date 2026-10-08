@@ -12,8 +12,8 @@ class VehicleInformationScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthStore>();
     final user = auth.user ?? {};
-    final driver = safeMap(user['driver']);
-    final vehicles = (driver['vehicles'] as List?) ?? const [];
+    final rider = safeMap(user['driver']);
+    final vehicles = (rider['vehicles'] as List?) ?? const [];
     final vehicle =
         vehicles.isNotEmpty ? safeMap(vehicles.first) : <String, dynamic>{};
 

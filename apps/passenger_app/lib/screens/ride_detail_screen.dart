@@ -1,6 +1,7 @@
 import 'package:core/api_client.dart';
 import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
+import 'package:core/user_message.dart';
 import 'package:core/utils/safe_map.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -8,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../api_config.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/media_url.dart';
 
 class RideDetailScreen extends StatelessWidget {
   const RideDetailScreen({super.key});
@@ -48,6 +50,13 @@ class RideDetailScreen extends StatelessWidget {
         backgroundColor: Colors.white,
         foregroundColor: const Color(0xFF0F1F3C),
         elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.shield_outlined, color: Colors.redAccent),
+            tooltip: 'Safety & SOS',
+            onPressed: () => Navigator.of(context).pushNamed('/safety'),
+          ),
+        ],
       ),
       backgroundColor: AppTheme.primarySoft,
       body: SingleChildScrollView(
@@ -149,6 +158,19 @@ class RideDetailScreen extends StatelessWidget {
                     onPressed: () => _openSupportSheet(context, ride),
                     icon: const Icon(Icons.help_outline),
                     label: const Text('Report an issue'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.red.shade700,
+                      side: BorderSide(color: Colors.red.shade300),
+                    ),
+                    onPressed: () => Navigator.of(context).pushNamed('/safety'),
+                    icon: const Icon(Icons.shield_outlined),
+                    label: const Text('Safety & Emergency SOS'),
                   ),
                 ),
               ],
@@ -270,7 +292,12 @@ class _SupportTicketSheetState extends State<_SupportTicketSheet> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Unable to submit ticket: $err'),
+          content: Text(
+            userMessage(
+              err,
+              fallback: 'Unable to submit ticket. Please try again.',
+            ),
+          ),
         ),
       );
     } finally {
@@ -649,77 +676,7 @@ DateTime? _parseDate(dynamic value) {
   return null;
 }
 
-String? _resolveMediaUrl(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || uri.host.isEmpty) return trimmed;
-    final api = Uri.parse(apiBase);
-    if (_shouldRewriteHost(uri.host, api.host) || uri.scheme != api.scheme) {
-      return _replaceHost(uri, _apiHost());
-    }
-    if (uri.path.startsWith('/storage/')) {
-      return '${_apiHost()}/media/${uri.path.substring('/storage/'.length)}';
-    }
-    return trimmed;
-  }
-  final base = _apiHost();
-  final normalized = _normalizeMediaPath(trimmed);
-  if (normalized.startsWith('/')) return '$base$normalized';
-  if (normalized.startsWith('storage/')) return '$base/$normalized';
-  return '$base/$normalized';
-}
-
-bool _isLoopbackHost(String host) {
-  final normalized = host.toLowerCase();
-  return normalized == 'localhost' ||
-      normalized == '127.0.0.1' ||
-      normalized == '0.0.0.0';
-}
-
-bool _shouldRewriteHost(String host, String apiHost) {
-  final normalized = host.toLowerCase();
-  final apiNormalized = apiHost.toLowerCase();
-  return _isLoopbackHost(host) ||
-      normalized == apiNormalized ||
-      normalized.endsWith('caplogdeliveries.com');
-}
-
-String _normalizeMediaPath(String path) {
-  var value = path;
-  if (value.startsWith('public/')) {
-    value = value.substring('public/'.length);
-  }
-  if (value.startsWith('storage/app/public/')) {
-    value = value.substring('storage/app/public/'.length);
-  }
-  if (value.startsWith('app/public/')) {
-    value = value.substring('app/public/'.length);
-  }
-  if (value.startsWith('storage/public/')) {
-    value = value.substring('storage/public/'.length);
-  }
-  if (value.startsWith('/storage/')) {
-    value = '/media/${value.substring('/storage/'.length)}';
-  } else if (value.startsWith('storage/')) {
-    value = 'media/${value.substring('storage/'.length)}';
-  }
-  return value;
-}
-
-String _apiHost() {
-  final uri = Uri.parse(apiBase);
-  final port = uri.hasPort ? ':${uri.port}' : '';
-  return '${uri.scheme}://${uri.host}$port';
-}
-
-String _replaceHost(Uri uri, String base) {
-  final suffix = uri.hasPort ? ':${uri.port}' : '';
-  final original = '${uri.scheme}://${uri.host}$suffix';
-  return uri.toString().replaceFirst(original, base);
-}
+String? _resolveMediaUrl(String? raw) => resolveMediaUrl(raw, baseUrl: apiBase);
 
 
 

@@ -54,16 +54,6 @@ class BusinessCategoryPicker extends StatelessWidget {
     return v == true || v == 1 || v == '1' || v == 'true';
   }
 
-  void _toggle(int id) {
-    final next = List<int>.from(selectedIds);
-    if (next.contains(id)) {
-      next.remove(id);
-    } else if (next.length < maxSelected) {
-      next.add(id);
-    }
-    onChanged(next);
-  }
-
   @override
   Widget build(BuildContext context) {
     final addedRestricted = categories
@@ -74,6 +64,7 @@ class BusinessCategoryPicker extends StatelessWidget {
         .map((c) => c['name'].toString())
         .toList();
     final atLimit = selectedIds.length >= maxSelected;
+    final knownIds = categories.map(_id).whereType<int>().toSet();
 
     return FormField<List<int>>(
       initialValue: selectedIds,
@@ -92,7 +83,8 @@ class BusinessCategoryPicker extends StatelessWidget {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: categories.map((c) {
+              children: [
+              ...categories.map((c) {
                 final id = _id(c);
                 if (id == null) return const SizedBox.shrink();
                 final selected = selectedIds.contains(id);
@@ -104,13 +96,36 @@ class BusinessCategoryPicker extends StatelessWidget {
                   onSelected: (!selected && atLimit)
                       ? null
                       : (_) {
-                          _toggle(id);
-                          field.didChange(selectedIds);
+                          final next = List<int>.from(selectedIds);
+                          if (next.contains(id)) {
+                            next.remove(id);
+                          } else if (next.length < maxSelected) {
+                            next.add(id);
+                          }
+                          onChanged(next);
+                          field.didChange(next);
                         },
                   selectedColor: AppTheme.primarySoft,
                   checkmarkColor: AppTheme.primary,
                 );
-              }).toList(),
+              }),
+              // A category the store still has but the server no longer lists (e.g. retired). It can
+              // be removed, but its name is unknown, so it is not shown as a normal choice.
+              // Only when the list loaded: an empty list means the request failed, not that they are gone.
+              for (final id in categories.isEmpty ? const <int>[] : selectedIds.where((id) => !knownIds.contains(id)))
+                FilterChip(
+                  key: ValueKey('business-category-$id'),
+                  label: const Text('Unavailable category'),
+                  selected: true,
+                  onSelected: (_) {
+                    final next = List<int>.from(selectedIds)..remove(id);
+                    onChanged(next);
+                    field.didChange(next);
+                  },
+                  selectedColor: AppTheme.warningLight,
+                  checkmarkColor: AppTheme.warningInk,
+                ),
+              ],
             ),
             if (warnOnRestrictedAdd && addedRestricted.isNotEmpty) ...[
               const SizedBox(height: 12),

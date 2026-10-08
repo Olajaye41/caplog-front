@@ -7,22 +7,23 @@ import 'package:core/auth_store.dart';
 import 'package:core/theme.dart';
 
 import '../api_config.dart';
-import '../services/driver_badge_store.dart';
+import '../services/rider_badge_store.dart';
 import 'package:core/ui_primitives.dart';
+import 'package:core/utils/error_message.dart';
 
-class DriverTripHistoryScreen extends StatefulWidget {
-  const DriverTripHistoryScreen({super.key});
+class RiderTripHistoryScreen extends StatefulWidget {
+  const RiderTripHistoryScreen({super.key});
   @override
-  State<DriverTripHistoryScreen> createState() =>
-      _DriverTripHistoryScreenState();
+  State<RiderTripHistoryScreen> createState() =>
+      _RiderTripHistoryScreenState();
 }
 
 enum _HistoryFilter { all, completed, cancelled }
 
-class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
+class _RiderTripHistoryScreenState extends State<RiderTripHistoryScreen> {
   bool _loading = true;
   String? _error;
-  List<DriverTrip> _trips = [];
+  List<RiderTrip> _trips = [];
   _HistoryFilter _filter = _HistoryFilter.all;
 
   @override
@@ -41,17 +42,17 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Please sign in to view your trips.';
+        _error = 'Please sign in to view your deliveries.';
       });
-      context.read<DriverBadgeStore>().setPendingTrips(0);
+      context.read<RiderBadgeStore>().setPendingTrips(0);
       return;
     }
 
     try {
       final api = ApiClient(baseUrl: apiBase, authToken: token);
-      final res = await api.get('/history?role=driver');
+      final res = await api.get('/rides/history?role=driver');
       final payload = _normalizeRides(res);
-      final trips = payload.map(DriverTrip.fromJson).toList();
+      final trips = payload.map(RiderTrip.fromJson).toList();
       if (!mounted) return;
       final pendingCount = trips
           .where((trip) =>
@@ -62,14 +63,14 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
         _trips = trips;
         _loading = false;
       });
-      context.read<DriverBadgeStore>().setPendingTrips(pendingCount);
+      context.read<RiderBadgeStore>().setPendingTrips(pendingCount);
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _error = err.toString();
+        _error = userMessage(err, fallback: 'Unable to load trip history right now.');
         _loading = false;
       });
-      context.read<DriverBadgeStore>().setPendingTrips(0);
+      context.read<RiderBadgeStore>().setPendingTrips(0);
     }
   }
 
@@ -102,7 +103,7 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
     return rides;
   }
 
-  List<DriverTrip> get _filteredTrips {
+  List<RiderTrip> get _filteredTrips {
     if (_filter == _HistoryFilter.all) return _trips;
     return _trips.where((trip) {
       if (_filter == _HistoryFilter.completed) {
@@ -123,7 +124,7 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
       body: Column(
         children: [
           PremiumHeader(
-            title: 'Trip History',
+            title: 'Delivery History',
             subtitle: 'Track your completed and cancelled rides',
             onBack: () => Navigator.maybePop(context),
             bottom: GradientCard(
@@ -131,7 +132,7 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
               child: Row(
                 children: [
-                  _HeaderStat(label: 'Total Trips', value: stats.totalTrips.toString()),
+                  _HeaderStat(label: 'Total Deliveries', value: stats.totalTrips.toString()),
                   _HeaderDivider(),
                   _HeaderStat(label: 'Completed', value: stats.completed.toString()),
                   _HeaderDivider(),
@@ -151,24 +152,30 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
                       children: [
                         if (_error != null)
-                          SurfaceCard(
-                            color: Colors.redAccent.withValues(alpha: 0.05),
-                            child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: NetworkErrorNotice(
+                              message: _error!,
+                              onRetry: _loadTrips,
+                              onSignIn: isAuthError(_error)
+                                  ? () => Navigator.pushNamed(context, '/login')
+                                  : null,
+                            ),
+                          )
+                        else ...[
+                          _PremiumFilterChips(
+                            selected: _filter,
+                            onChanged: (value) => setState(() => _filter = value ?? _filter),
                           ),
-                        
-                        _PremiumFilterChips(
-                          selected: _filter,
-                          onChanged: (value) => setState(() => _filter = value ?? _filter),
-                        ),
-                        
-                        const SizedBox(height: 8),
-                        if (_filteredTrips.isEmpty)
-                          _buildEmptyState()
-                        else
-                          _GroupedTripList(
-                            trips: _filteredTrips,
-                            onTap: _handleTripTap,
-                          ),
+                          const SizedBox(height: 8),
+                          if (_filteredTrips.isEmpty)
+                            _buildEmptyState()
+                          else
+                            _GroupedTripList(
+                              trips: _filteredTrips,
+                              onTap: _handleTripTap,
+                            ),
+                        ],
                       ],
                     ),
                   ),
@@ -185,7 +192,7 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
           const SizedBox(height: 60),
           Icon(Icons.history_toggle_off_rounded, size: 64, color: AppTheme.muted.withValues(alpha: 0.3)),
           const SizedBox(height: 24),
-          const Text('No trips found', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18, color: AppTheme.muted)),
+          const Text('No deliveries found', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18, color: AppTheme.muted)),
           const SizedBox(height: 8),
           const Text('Your past activity will appear here.', style: TextStyle(color: AppTheme.muted)),
           const SizedBox(height: 32),
@@ -195,7 +202,7 @@ class _DriverTripHistoryScreenState extends State<DriverTripHistoryScreen> {
     );
   }
 
-  void _handleTripTap(DriverTrip trip) {
+  void _handleTripTap(RiderTrip trip) {
     if (trip.status == TripStatus.completed) {
       Navigator.pushNamed(
         context,
@@ -293,8 +300,8 @@ class _PremiumFilterChips extends StatelessWidget {
 class _GroupedTripList extends StatelessWidget {
   const _GroupedTripList({required this.trips, this.onTap});
 
-  final List<DriverTrip> trips;
-  final ValueChanged<DriverTrip>? onTap;
+  final List<RiderTrip> trips;
+  final ValueChanged<RiderTrip>? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -303,7 +310,7 @@ class _GroupedTripList extends StatelessWidget {
     }
 
     // Group trips by date
-    final groups = <String, List<DriverTrip>>{};
+    final groups = <String, List<RiderTrip>>{};
     for (final trip in trips) {
       final date = DateFormat('MMMM d, yyyy').format(trip.dateTime);
       groups.putIfAbsent(date, () => []).add(trip);
@@ -351,7 +358,7 @@ class _EmptyState extends StatelessWidget {
           const SizedBox(height: 60),
           Icon(Icons.history_toggle_off_rounded, size: 64, color: AppTheme.muted.withValues(alpha: 0.3)),
           const SizedBox(height: 24),
-          const Text('No trips found', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18, color: AppTheme.muted)),
+          const Text('No deliveries found', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18, color: AppTheme.muted)),
           const SizedBox(height: 8),
           const Text('Your past activity will appear here.', style: TextStyle(color: AppTheme.muted)),
           const SizedBox(height: 32),
@@ -365,7 +372,7 @@ class _EmptyState extends StatelessWidget {
 class _TripCard extends StatelessWidget {
   const _TripCard({required this.trip, this.onTap});
 
-  final DriverTrip trip;
+  final RiderTrip trip;
   final VoidCallback? onTap;
 
   @override
@@ -616,8 +623,8 @@ class _TimelineRow extends StatelessWidget {
   }
 }
 
-class DriverTrip {
-  DriverTrip({
+class RiderTrip {
+  RiderTrip({
     required this.passengerName,
     required this.pickupLocation,
     required this.dropoffLocation,
@@ -660,7 +667,7 @@ class DriverTrip {
   String get distanceAndDuration =>
       '${distanceKm.toStringAsFixed(1)} km \u2022 $durationMinutes min';
 
-  factory DriverTrip.fromJson(Map<String, dynamic> json) {
+  factory RiderTrip.fromJson(Map<String, dynamic> json) {
     final data = _normalizeMap(json);
     final statusRaw = data['status']?.toString().trim().toLowerCase();
     final status = _parseTripStatus(statusRaw);
@@ -673,7 +680,7 @@ class DriverTrip {
         'customer_name',
         'name',
       ],
-      fallback: 'Trip #${data['id'] ?? ''}',
+      fallback: 'Delivery #${data['id'] ?? ''}',
     );
     final pickupLocation = _firstString(
       data,
@@ -699,7 +706,7 @@ class DriverTrip {
       fallback: status.name,
     );
 
-    return DriverTrip(
+    return RiderTrip(
       passengerName: passengerName,
       pickupLocation: pickupLocation,
       dropoffLocation: dropoffLocation,
@@ -733,7 +740,7 @@ class TripStats {
         decimalDigits: 0,
       ).format(earnings);
 
-  factory TripStats.fromTrips(List<DriverTrip> trips) {
+  factory TripStats.fromTrips(List<RiderTrip> trips) {
     final completedTrips =
         trips.where((trip) => trip.status == TripStatus.completed).toList();
     final totalEarnings =

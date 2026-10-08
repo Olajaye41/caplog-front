@@ -10,6 +10,7 @@ import 'package:core/call_state.dart';
 import 'package:core/screens/contact_screens.dart';
 import 'package:core/screens/incoming_call_popup.dart';
 import 'package:core/services/ringtone_service.dart';
+import 'package:core/user_message.dart';
 import 'package:core/voice/voice_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -23,7 +24,10 @@ import 'package:core/utils/safe_map.dart';
 import 'package:core/utils/fcm_utils.dart';
 import 'firebase_options.dart';
 import 'routes.dart';
+import 'screens/home_screen.dart';
 import 'services/passenger_badge_store.dart';
+import 'providers/cart_notifier.dart';
+import 'providers/order_state_notifier.dart';
 
 final GlobalKey<NavigatorState> _passengerNavigatorKey =
     GlobalKey<NavigatorState>();
@@ -51,11 +55,34 @@ Future<void> main() async {
   await _initMessaging();
   // Register the device FCM token with backend
   unawaited(FcmUtils.registerToken());
+  // Restore any persisted cart from previous session
+  final cartNotifier = CartNotifier();
+  unawaited(cartNotifier.restore());
+  unawaited(PassengerHomeScreen.preloadHomeMode());
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: authStore),
+        ChangeNotifierProvider.value(value: cartNotifier),
         ChangeNotifierProvider(create: (_) => PassengerBadgeStore()),
+        ChangeNotifierProxyProvider<AuthStore, OrderStateNotifier>(
+          create: (_) => OrderStateNotifier(
+            tokenProvider: () => authStore.token ?? '',
+            baseUrl: CoreConfig.apiBase,
+          ),
+          update: (_, auth, notifier) {
+            notifier ??= OrderStateNotifier(
+              tokenProvider: () => auth.token ?? '',
+              baseUrl: CoreConfig.apiBase,
+            );
+            if (auth.token != null) {
+              notifier.start();
+            } else {
+              notifier.stop();
+            }
+            return notifier;
+          },
+        ),
         ChangeNotifierProxyProvider<AuthStore, IncomingCallNotifier>(
           create: (_) => IncomingCallNotifier(),
           update: (_, auth, notifier) {
@@ -86,17 +113,45 @@ final FlutterLocalNotificationsPlugin _localNotifications =
 RemoteMessage? _initialRemoteMessage;
 String? _initialLocalNotificationPayload;
 
-Future<void> ensureNotificationPermission() async {
-  try {
-    final status = await Permission.notification.status;
-    if (status.isDenied) {
-      await Permission.notification.request();
-    } else if (status.isPermanentlyDenied) {
-      debugPrint('Notification permission permanently denied.');
-    }
-  } catch (e) {
-    debugPrint('Error checking notification permission: $e');
+Map<String, dynamic>? _pendingInitialNotification;
+
+void _consumePendingInitialNotification() {
+  final pending = _pendingInitialNotification;
+  _pendingInitialNotification = null;
+  if (pending != null) {
+    _routeNotification(pending);
   }
+}
+
+class _AppRouteObserver extends NavigatorObserver {
+  final VoidCallback onMainRouteReady;
+  _AppRouteObserver({required this.onMainRouteReady});
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    final name = route.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    final name = newRoute?.settings.name;
+    if (name != null && name != '/splash' && name != '/login') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onMainRouteReady();
+      });
+    }
+  }
+}
+
+Future<void> ensureNotificationPermission() async {
+  await FcmUtils.requestNotificationPermissions();
 }
 
 Future<void> initLocalNotifications() async {
@@ -124,7 +179,7 @@ Future<void> initLocalNotifications() async {
   const channel = AndroidNotificationChannel(
     _defaultNotificationChannelId,
     'General Notifications',
-    description: 'Ride, order, and general notifications',
+    description: 'Delivery, order, and general notifications',
     importance: Importance.max, // MAX = heads-up + sound
     playSound: true,
     enableVibration: true,
@@ -224,18 +279,29 @@ class _PassengerRootState extends State<PassengerRoot> {
             ?.pushNamedAndRemoveUntil('/login', (route) => false);
       });
     }
-    // Re-register FCM token whenever the user freshly logs in
+    // Re-register FCM token & request notification permissions whenever freshly logged in
     if (_wasLoggedIn != true && auth.isLoggedIn) {
       unawaited(FcmUtils.registerToken());
+      unawaited(FcmUtils.requestNotificationPermissions());
     }
     _wasLoggedIn = auth.isLoggedIn;
 
     return MaterialApp(
-      title: 'Passenger',
+      title: 'caplog Deliveries',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme(),
+      darkTheme: AppTheme.darkTheme(),
+      // Pinned to light: dark mode isn't a fully designed surface yet
+      // (mismatched field/container styling, a stray dark AppBar band on
+      // /forgot-password) and the other two apps in the suite don't
+      // support it either, so following the OS setting produced visible
+      // artifacts rather than a real dark mode.
+      themeMode: ThemeMode.light,
       routes: appRoutes,
       navigatorKey: _passengerNavigatorKey,
+      navigatorObservers: [
+        _AppRouteObserver(onMainRouteReady: _consumePendingInitialNotification),
+      ],
       initialRoute: '/splash',
       builder: (context, child) {
         final incomingCall = context.watch<IncomingCallNotifier>().incomingCall;
@@ -259,6 +325,7 @@ class _PassengerRootState extends State<PassengerRoot> {
 
 Future<void> _acceptIncomingCall(
     BuildContext context, IncomingCallData incomingCall) async {
+  RingtoneService.stop();
   context.read<IncomingCallNotifier>().dismiss();
   await _requestIncomingCallToken(context, incomingCall);
   final navigator = _passengerNavigatorKey.currentState;
@@ -313,26 +380,29 @@ Future<void> _postCallUpdate(
 void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final data = safeMap(message.data);
   final type = data['type']?.toString();
+  final ctx = _passengerNavigatorKey.currentContext;
+
   if (type == 'incoming_call') {
     RingtoneService.start();
-    final notifier = _passengerNavigatorKey.currentContext
-        ?.read<IncomingCallNotifier>() as dynamic;
-    notifier?.handlePush(data);
+    if (ctx != null) {
+      final notifier = ctx.read<IncomingCallNotifier>();
+      notifier.handlePush(data);
+    }
     return;
   }
   if (type == 'call_canceled' ||
       type == 'call_ended' ||
       type == 'call_declined') {
     RingtoneService.stop();
-    final notifier =
-        _passengerNavigatorKey.currentContext?.read<IncomingCallNotifier>();
-    notifier?.dismiss();
+    if (ctx != null) {
+      final notifier = ctx.read<IncomingCallNotifier>();
+      notifier.dismiss();
+    }
     return;
   }
-  if (!userInitiated) {
-    final badgeStore =
-        _passengerNavigatorKey.currentContext?.read<PassengerBadgeStore>();
-    badgeStore?.incrementUnreadNotifications();
+  if (!userInitiated && ctx != null) {
+    final badgeStore = ctx.read<PassengerBadgeStore>();
+    badgeStore.incrementUnreadNotifications();
   }
   if (userInitiated) {
     _routeNotification(data);
@@ -343,8 +413,12 @@ Future<void> _showForegroundNotification(RemoteMessage message) async {
   if (kIsWeb) return;
   final notification = message.notification;
   final details = _notificationDetailsFor(message);
+  final id = (notification?.hashCode ??
+          message.messageId?.hashCode ??
+          DateTime.now().millisecondsSinceEpoch) &
+      0x7FFFFFFF;
   await _localNotifications.show(
-    id: notification.hashCode,
+    id: id,
     title: notification?.title ?? message.data['title'],
     body: notification?.body ?? message.data['body'],
     notificationDetails: details,
@@ -362,7 +436,7 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
       isIncomingCall ? 'Incoming Calls' : 'General Notifications',
       channelDescription: isIncomingCall
           ? 'Voice call ringing alerts'
-          : 'Ride, order, and general notifications',
+          : 'Delivery, order, and general notifications',
       importance: Importance.max,
       priority: Priority.max,
       playSound: true,
@@ -421,24 +495,28 @@ Future<void> _requestIncomingCallToken(
     );
   } catch (error) {
     messenger.showSnackBar(
-      SnackBar(content: Text('Unable to join call: $error')),
+      SnackBar(
+        content: Text(
+          userMessage(error, fallback: 'Unable to join call. Please try again.'),
+        ),
+      ),
     );
   }
 }
 
 void _processInitialLaunchActions() {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    final initialRemote = _initialRemoteMessage;
-    final initialPayload = _initialLocalNotificationPayload;
-    _initialRemoteMessage = null;
-    _initialLocalNotificationPayload = null;
-    if (initialRemote != null) {
-      _handlePush(initialRemote);
-    }
-    if (initialPayload != null) {
-      _handleLocalNotificationPayload(initialPayload);
-    }
-  });
+  final initialRemote = _initialRemoteMessage;
+  final initialPayload = _initialLocalNotificationPayload;
+  _initialRemoteMessage = null;
+  _initialLocalNotificationPayload = null;
+  if (initialRemote != null) {
+    _pendingInitialNotification = safeMap(initialRemote.data);
+  } else if (initialPayload != null) {
+    try {
+      final decoded = jsonDecode(initialPayload);
+      _pendingInitialNotification = safeMap(decoded);
+    } catch (_) {}
+  }
 }
 
 void _onLocalNotificationResponse(NotificationResponse response) {
@@ -450,18 +528,53 @@ void _onLocalNotificationResponse(NotificationResponse response) {
 void _handleLocalNotificationPayload(String payload) {
   try {
     final decoded = jsonDecode(payload);
-    _routeNotification(safeMap(decoded));
+    final data = safeMap(decoded);
+    final navigator = _passengerNavigatorKey.currentState;
+    if (navigator == null) {
+      _pendingInitialNotification = data;
+    } else {
+      _routeNotification(data);
+    }
   } catch (_) {
     // Ignore malformed payloads
   }
 }
 
-enum _NotificationTarget { chat, ride, wallet, notifications }
+enum _NotificationTarget { chat, ride, order, wallet, notifications }
 
 void _routeNotification(Map<String, dynamic> data) {
   final navigator = _passengerNavigatorKey.currentState;
-  if (navigator == null) return;
+  if (navigator == null) {
+    _pendingInitialNotification = data;
+    return;
+  }
+  final ctx = _passengerNavigatorKey.currentContext;
+  final auth = ctx?.read<AuthStore>();
+  if (auth != null && !auth.isLoggedIn) {
+    navigator.pushNamedAndRemoveUntil('/login', (route) => false);
+    return;
+  }
+  // A failed automatic charge is fixed from the live ride screen (it shows
+  // the "pay now" action), not the general payment-methods screen that the
+  // 'payment' keyword below would otherwise route to.
+  if (data['type']?.toString() == 'delivery_payment_failed') {
+    final rideId = _readRideId(data);
+    if (rideId != null) {
+      navigator.pushNamed('/live-tracking', arguments: {
+        'rideId': rideId,
+        'ride': {'id': rideId},
+      });
+      return;
+    }
+  }
   final target = _inferTarget(data);
+  if (target == _NotificationTarget.order) {
+    final orderId = int.tryParse(_readOrderId(data) ?? '');
+    if (orderId != null) {
+      navigator.pushNamed('/order-tracking', arguments: orderId);
+      return;
+    }
+  }
   if (target == _NotificationTarget.chat) {
     final rideId = _readRideId(data);
     if (rideId != null) {
@@ -531,15 +644,35 @@ _NotificationTarget _inferTarget(Map<String, dynamic> data) {
         entry.contains('booking')) {
       return _NotificationTarget.ride;
     }
+    if (entry.contains('order') || entry.contains('prescription')) {
+      return _NotificationTarget.order;
+    }
     if (entry.contains('wallet') || entry.contains('payment')) {
       return _NotificationTarget.wallet;
     }
+  }
+  final orderId = _readOrderId(data);
+  if (orderId != null) {
+    return _NotificationTarget.order;
   }
   final rideId = _readRideId(data);
   if (rideId != null) {
     return _NotificationTarget.ride;
   }
   return _NotificationTarget.notifications;
+}
+
+String? _readOrderId(Map<String, dynamic> data) {
+  final direct = data['order_id'] ?? data['orderId'];
+  final orderMap = data['order'];
+  if (direct is String && direct.isNotEmpty) return direct;
+  if (direct is num) return direct.toString();
+  if (orderMap is Map) {
+    final nested = orderMap['id'];
+    if (nested is String && nested.isNotEmpty) return nested;
+    if (nested is num) return nested.toString();
+  }
+  return null;
 }
 
 String? _readRideId(Map<String, dynamic> data) {
