@@ -387,6 +387,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
       _offers = remainingOffers;
     });
     _syncOfferRingtone(remainingOffers, ringForNewOffers: false);
+    RingtoneService.stop();
 
     final api = _apiClient(context.read<AuthStore>().token);
     try {

@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:core/theme.dart';
 import 'package:core/models/merchant_order.dart';
+import 'package:core/services/ringtone_service.dart';
 
-class IncomingOrderPopup extends StatelessWidget {
+class IncomingOrderPopup extends StatefulWidget {
   final MerchantOrder order;
   final VoidCallback onAccept;
   final VoidCallback onDecline;
@@ -15,7 +16,44 @@ class IncomingOrderPopup extends StatelessWidget {
   });
 
   @override
+  State<IncomingOrderPopup> createState() => _IncomingOrderPopupState();
+}
+
+class _IncomingOrderPopupState extends State<IncomingOrderPopup> {
+  bool _isSilenced = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.order.isPaid) {
+      RingtoneService.start();
+    }
+  }
+
+  @override
+  void dispose() {
+    RingtoneService.stop();
+    super.dispose();
+  }
+
+  void _silence() {
+    RingtoneService.stop();
+    setState(() => _isSilenced = true);
+  }
+
+  void _handleAccept() {
+    RingtoneService.stop();
+    widget.onAccept();
+  }
+
+  void _handleDecline() {
+    RingtoneService.stop();
+    widget.onDecline();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final order = widget.order;
     return Container(
       color: Colors.black.withValues(alpha: 0.8),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
@@ -29,6 +67,25 @@ class IncomingOrderPopup extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (!_isSilenced && order.isPaid)
+                    TextButton.icon(
+                      onPressed: _silence,
+                      icon: const Icon(Icons.volume_off_rounded,
+                          size: 16, color: AppTheme.error),
+                      label: const Text(
+                        'Silence',
+                        style: TextStyle(
+                          color: AppTheme.error,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               const Icon(Icons.shopping_bag, size: 64, color: AppTheme.primary),
               const SizedBox(height: 16),
               const Text('New Order Received!',
@@ -86,7 +143,7 @@ class IncomingOrderPopup extends StatelessWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: onDecline,
+                      onPressed: _handleDecline,
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 16),
@@ -99,7 +156,7 @@ class IncomingOrderPopup extends StatelessWidget {
                   const SizedBox(width: 16),
                   Expanded(
                     child: ElevatedButton(
-                      onPressed: onAccept,
+                      onPressed: _handleAccept,
                       style: ElevatedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 16),

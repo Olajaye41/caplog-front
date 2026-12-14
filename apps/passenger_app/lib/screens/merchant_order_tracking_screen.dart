@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:core/api_client.dart';
+import 'package:core/config.dart';
+import 'package:core/map/route_layer.dart';
 import 'package:core/models/merchant_order.dart';
+import 'package:core/services/directions_service.dart';
 import 'package:core/services/polling.dart';
 import 'package:core/theme.dart';
 import 'package:core/ui_primitives.dart';
@@ -18,6 +22,7 @@ import 'package:core/utils/money.dart';
 
 import '../api_config.dart';
 import '../providers/order_state_notifier.dart';
+import '../utils/rider_assignment_timing.dart';
 
 class MerchantOrderTrackingScreen extends StatefulWidget {
   final ApiClient? apiClient;
@@ -40,9 +45,17 @@ class _MerchantOrderTrackingScreenState
   Timer? _countdownTimer;
   Duration _remaining = Duration.zero;
   Duration _cancelRemaining = Duration.zero;
+  DateTime? _riderWaitStartedAt;
+  DateTime? _lastResentAt;
+  int _unassignedRiderSeconds = 0;
+  bool _resendingRide = false;
   String? _error;
   late AnimationController _pulseCtrl;
   Set<Marker> _markers = {};
+  Set<Polyline> _routePolylines = const {};
+  bool _drawingRoute = false;
+  LatLng? _lastRouteOrigin;
+  LatLng? _lastRouteDest;
   OrderStateNotifier? _orderStateNotifier;
 
   @override
@@ -74,6 +87,11 @@ class _MerchantOrderTrackingScreenState
       _initSocket();
     } else if (args is Map) {
       _orderId = args['id'] ?? args['order_id'];
+      try {
+        _order = MerchantOrder.fromJson(Map<String, dynamic>.from(args));
+        _updateMapMarkers(_order!);
+        _startCountdown(_order!);
+      } catch (_) {}
       _initPoller();
       _initSocket();
     } else {
@@ -153,7 +171,18 @@ class _MerchantOrderTrackingScreenState
             _groupOrders = groupList;
           });
         }
-        return MerchantOrder.fromJson(Map<String, dynamic>.from(data));
+        final Map<String, dynamic> orderMap =
+            data is Map ? Map<String, dynamic>.from(data) : {};
+        if (response is Map) {
+          if (orderMap['verification_code'] == null &&
+              response['verification_code'] != null) {
+            orderMap['verification_code'] = response['verification_code'];
+          }
+          if (orderMap['ride'] == null && response['ride'] != null) {
+            orderMap['ride'] = response['ride'];
+          }
+        }
+        return MerchantOrder.fromJson(orderMap);
       },
       onData: (data) {
         setState(() {
@@ -172,6 +201,54 @@ class _MerchantOrderTrackingScreenState
       interval: const Duration(seconds: 5),
     );
     _poller!.start(runImmediately: true);
+  }
+
+  bool _isRiderAssigned(MerchantOrder order) {
+    if (order.ride == null) return false;
+    final ride = order.ride!;
+    final status = ride['status']?.toString().toLowerCase();
+    if (status == 'cancelled' || status == 'canceled') return false;
+
+    final driver = ride['driver'] is Map ? ride['driver'] as Map : null;
+    final driverName = ride['driver_name']?.toString() ??
+        driver?['name']?.toString() ??
+        driver?['full_name']?.toString();
+    final driverId = ride['driver_id'] ?? driver?['id'];
+
+    final hasDriver = driverId != null ||
+        (driverName != null &&
+            driverName.trim().isNotEmpty &&
+            driverName.trim() != 'Assigned Courier' &&
+            driverName.trim() != 'Courier');
+
+    const assignedStatuses = {
+      'accepted',
+      'enroute_pickup',
+      'arrived_pickup',
+      'arrived',
+      'picked_up',
+      'in_progress',
+      'started',
+      'active',
+      'on_trip',
+      'enroute_dropoff',
+      'delivered',
+      'completed',
+    };
+    return hasDriver && (status == null || assignedStatuses.contains(status));
+  }
+
+  bool _isWaitingForRider(MerchantOrder order) {
+    final isTerminal = order.status == MerchantOrderStatus.cancelled ||
+        order.status == MerchantOrderStatus.declined ||
+        order.status == MerchantOrderStatus.delivered;
+    if (isTerminal) return false;
+    if (_isOrderPayable(order)) return false;
+    final rideInitiated = order.hasActiveRide ||
+        order.ride != null ||
+        order.status == MerchantOrderStatus.readyForPickup ||
+        (order.status == MerchantOrderStatus.preparing && order.isReadyImmediately);
+    return rideInitiated && !_isRiderAssigned(order);
   }
 
   void _startCountdown(MerchantOrder order) {
@@ -196,7 +273,23 @@ class _MerchantOrderTrackingScreenState
       _cancelRemaining = cancelDiff.isNegative ? Duration.zero : cancelDiff;
     }
 
-    if (readyAt == null && cancelDeadline == null) return;
+    final waitingForRider = _isWaitingForRider(order);
+    if (waitingForRider) {
+      final rideCreatedAtStr = order.ride?['created_at']?.toString();
+      final rideCreatedAt = rideCreatedAtStr != null
+          ? DateTime.tryParse(rideCreatedAtStr)
+          : null;
+      _riderWaitStartedAt ??=
+          rideCreatedAt ?? order.confirmedAt ?? order.createdAt;
+      _unassignedRiderSeconds =
+          RiderAssignmentTiming.calculateElapsedSeconds(
+        startedAt: _riderWaitStartedAt,
+        lastResentAt: _lastResentAt,
+        localElapsedSeconds: _unassignedRiderSeconds,
+      );
+    }
+
+    if (readyAt == null && cancelDeadline == null && !waitingForRider) return;
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -209,6 +302,15 @@ class _MerchantOrderTrackingScreenState
         if (cancelDeadline != null) {
           final cancelRem = cancelDeadline.difference(now);
           _cancelRemaining = cancelRem.isNegative ? Duration.zero : cancelRem;
+        }
+        if (waitingForRider) {
+          _unassignedRiderSeconds =
+              RiderAssignmentTiming.calculateElapsedSeconds(
+            startedAt: _riderWaitStartedAt,
+            lastResentAt: _lastResentAt,
+            localElapsedSeconds: _unassignedRiderSeconds + 1,
+            now: now,
+          );
         }
       });
     });
@@ -274,6 +376,62 @@ class _MerchantOrderTrackingScreenState
     }
 
     setState(() => _markers = newMarkers);
+
+    // Fetch and render delivery route polyline (store/courier to customer)
+    final origLat = driverLat ?? mLat;
+    final origLng = driverLng ?? mLng;
+    if (origLat != null && origLng != null && dLat != null && dLng != null) {
+      unawaited(_fetchRoutePolyline(
+        originLat: origLat,
+        originLng: origLng,
+        destLat: dLat,
+        destLng: dLng,
+      ));
+    }
+  }
+
+  Future<void> _fetchRoutePolyline({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+  }) async {
+    if (_drawingRoute) return;
+    final origin = LatLng(originLat, originLng);
+    final dest = LatLng(destLat, destLng);
+    if (_lastRouteOrigin != null &&
+        _lastRouteDest != null &&
+        (_lastRouteOrigin!.latitude - origin.latitude).abs() < 0.0002 &&
+        (_lastRouteOrigin!.longitude - origin.longitude).abs() < 0.0002 &&
+        (_lastRouteDest!.latitude - dest.latitude).abs() < 0.0002 &&
+        (_lastRouteDest!.longitude - dest.longitude).abs() < 0.0002) {
+      return;
+    }
+    final key = CoreConfig.googleMapsApiKey;
+    if (key.isEmpty) return;
+
+    _drawingRoute = true;
+    _lastRouteOrigin = origin;
+    _lastRouteDest = dest;
+    try {
+      final svc = DirectionsService(key);
+      final res = await svc.getRoute(
+        fromLon: originLng,
+        fromLat: originLat,
+        toLon: destLng,
+        toLat: destLat,
+      );
+      final overlay = RouteLayer.buildRoute(res.coordinates);
+      if (mounted) {
+        setState(() {
+          _routePolylines = overlay.polylines;
+        });
+      }
+    } catch (_) {
+      // Degrade gracefully without route line
+    } finally {
+      _drawingRoute = false;
+    }
   }
 
   @override
@@ -293,12 +451,17 @@ class _MerchantOrderTrackingScreenState
     if (_order == null) return;
     final overdue = _order!.status == MerchantOrderStatus.preparing;
     final windowPassed = _cancelRemaining == Duration.zero;
+    final unassigned5Min = _isWaitingForRider(_order!) &&
+        RiderAssignmentTiming.canCancel(_unassignedRiderSeconds);
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Cancel Order?'),
         content: Text(
-          overdue
+          unassigned5Min
+              ? 'No rider was assigned within 5 minutes. Do you want to cancel this request?'
+              : overdue
               ? 'The store is taking much longer than expected. If you cancel, your payment is refunded to the card or account you paid with.'
               : windowPassed
               ? 'The 2-minute free cancellation window has passed. The vendor may have already begun preparing your order. Do you still want to cancel?'
@@ -323,6 +486,12 @@ class _MerchantOrderTrackingScreenState
     try {
       final token = context.read<AuthStore>().token;
       final api = _apiClient(token);
+      final rideId = _order!.ride?['id'] ?? _order!.rideId;
+      if (rideId != null) {
+        try {
+          await api.post('/rides/$rideId/cancel', {'ride_id': rideId});
+        } catch (_) {}
+      }
       await api.post('/merchant-orders/${_order!.id}/cancel', {});
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -335,6 +504,52 @@ class _MerchantOrderTrackingScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(userMessage(e, fallback: 'Unable to cancel order right now.'))),
         );
+      }
+    }
+  }
+
+  Future<void> _resendRideRequest() async {
+    if (_resendingRide || _order == null) return;
+    setState(() => _resendingRide = true);
+    try {
+      final token = context.read<AuthStore>().token;
+      final api = _apiClient(token);
+      final rideId = _order!.ride?['id'] ?? _order!.rideId;
+      if (rideId != null) {
+        try {
+          await api.post('/rides/$rideId/retry-match', {'ride_id': rideId});
+        } catch (_) {
+          await api.post('/merchant-orders/${_order!.id}/dispatch', {});
+        }
+      } else {
+        await api.post('/merchant-orders/${_order!.id}/dispatch', {});
+      }
+
+      _lastResentAt = DateTime.now();
+      _unassignedRiderSeconds = 0;
+      _poller?.start(runImmediately: true);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ride request resent. Searching for nearby riders...'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _poller?.start(runImmediately: true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              userMessage(e, fallback: 'Ride request resent. Refreshing status...'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _resendingRide = false);
       }
     }
   }
@@ -389,6 +604,7 @@ class _MerchantOrderTrackingScreenState
               center: center,
               zoom: 14.0,
               markers: _markers,
+              polylines: _routePolylines,
             ),
           ),
 
@@ -481,8 +697,16 @@ class _MerchantOrderTrackingScreenState
                       _buildPrepCountdown(),
                       const SizedBox(height: 16),
                     ],
-                    if (order.hasActiveRide) ...[
+                    if (order.hasActiveRide && _isRiderAssigned(order)) ...[
                       _buildDriverCard(order),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_isWaitingForRider(order)) ...[
+                      _buildUnassignedRiderCard(order),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_effectiveVerificationCode(order) != null) ...[
+                      _buildDeliveryCodeCard(_effectiveVerificationCode(order)!),
                       const SizedBox(height: 16),
                     ],
                     if (_groupOrders.length > 1) ...[
@@ -512,9 +736,10 @@ class _MerchantOrderTrackingScreenState
                       ),
                       const SizedBox(height: 8),
                     ],
-                    if (order.status == MerchantOrderStatus.pending ||
-                        (order.status == MerchantOrderStatus.preparing &&
-                            order.isOverdue)) ...[
+                    if ((order.status == MerchantOrderStatus.pending ||
+                            (order.status == MerchantOrderStatus.preparing &&
+                                order.isOverdue)) &&
+                        !_isWaitingForRider(order)) ...[
                       OutlinedButton(
                         onPressed: _cancelOrder,
                         style: OutlinedButton.styleFrom(
@@ -819,6 +1044,149 @@ class _MerchantOrderTrackingScreenState
     );
   }
 
+  Widget _buildUnassignedRiderCard(MerchantOrder order) {
+    final canResend = RiderAssignmentTiming.canResend(_unassignedRiderSeconds);
+    final canCancel = RiderAssignmentTiming.canCancel(_unassignedRiderSeconds);
+    final resendRemaining =
+        RiderAssignmentTiming.remainingUntilResend(_unassignedRiderSeconds);
+    final cancelRemaining =
+        RiderAssignmentTiming.remainingUntilCancel(_unassignedRiderSeconds);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppTheme.rLg),
+        border: Border.all(color: AppTheme.borderLight),
+        boxShadow: AppTheme.shadowSm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppTheme.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.delivery_dining_outlined,
+                  color: AppTheme.primary,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Matching with a courier',
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.text,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Nearby riders are being notified',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppTheme.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (canResend) ...[
+            ElevatedButton.icon(
+              key: const Key('resend_ride_request_button'),
+              onPressed: _resendingRide ? null : _resendRideRequest,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppTheme.rMd),
+                ),
+              ),
+              icon: _resendingRide
+                  ? const SizedBox(
+                      height: 16,
+                      width: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(
+                _resendingRide ? 'Resending request...' : 'Resend ride request',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ] else ...[
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceSubtle,
+                borderRadius: BorderRadius.circular(AppTheme.rMd),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Resend request available in ${RiderAssignmentTiming.formatDuration(resendRemaining)}',
+                    style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (canCancel) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('cancel_ride_request_button'),
+              onPressed: _cancelOrder,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.error,
+                side: const BorderSide(color: AppTheme.error),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppTheme.rMd),
+                ),
+              ),
+              icon: const Icon(Icons.close, size: 18),
+              label: const Text(
+                'Cancel request',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 6),
+            Text(
+              'Cancel request button available in ${RiderAssignmentTiming.formatDuration(cancelRemaining)}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 11, color: AppTheme.muted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildDriverCard(MerchantOrder order) {
     final driverName = order.ride?['driver_name']?.toString() ??
         order.ride?['driver']?['name']?.toString() ??
@@ -891,6 +1259,126 @@ class _MerchantOrderTrackingScreenState
               ),
               onPressed: () => launchUrl(Uri.parse('tel:$driverPhone')),
             ),
+        ],
+      ),
+    );
+  }
+
+  String? _effectiveVerificationCode(MerchantOrder order) {
+    if (order.status == MerchantOrderStatus.cancelled ||
+        order.status == MerchantOrderStatus.declined) {
+      return null;
+    }
+    final direct = order.activeVerificationCode;
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    for (final groupOrder in _groupOrders) {
+      final code = groupOrder.activeVerificationCode;
+      if (code != null && code.isNotEmpty) return code;
+    }
+    return null;
+  }
+
+  Widget _buildDeliveryCodeCard(String code) {
+    return Container(
+      key: const Key('merchant_delivery_verification_code_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppTheme.secondary.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(AppTheme.rLg),
+        border: Border.all(
+          color: AppTheme.secondary.withValues(alpha: 0.15),
+          width: 1.2,
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppTheme.secondary.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.shield_outlined,
+                  color: AppTheme.secondary,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'DELIVERY CODE',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.secondary,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Share with courier upon delivery',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      color: AppTheme.muted,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          InkWell(
+            key: const Key('merchant_delivery_verification_code_copy_button'),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: code));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Delivery verification code copied to clipboard'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: AppTheme.primary.withValues(alpha: 0.2),
+                ),
+                boxShadow: AppTheme.shadowSm,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    code,
+                    key: const Key('merchant_delivery_verification_code_text'),
+                    style: GoogleFonts.inter(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                      color: AppTheme.primary,
+                      letterSpacing: 2.5,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.copy_rounded,
+                    size: 14,
+                    color: AppTheme.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

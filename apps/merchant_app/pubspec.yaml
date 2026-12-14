@@ -1,6 +1,6 @@
 name: merchant_app
 description: "Logistics Merchant Application"
-version: 1.0.5+5
+version: 1.0.6+6
 publish_to: 'none'
 
 environment:
@@ -52,6 +52,7 @@ flutter:
 flutter_launcher_icons:
   android: true
   ios: true
+  remove_alpha_ios: true
   image_path: "Caplog-Logomark.png"
   web:
     generate: true

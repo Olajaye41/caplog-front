@@ -38,7 +38,8 @@ class LiveTrackingScreen extends StatefulWidget {
   State<LiveTrackingScreen> createState() => _LiveTrackingScreenState();
 }
 
-class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
+class _LiveTrackingScreenState extends State<LiveTrackingScreen>
+    with TickerProviderStateMixin {
   LiveTrackingData? _data;
   LiveTrackingDriver? _driver;
   GoogleMapController? _map;
@@ -72,6 +73,16 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   String? _promoMessage;
   bool _cancellingRide = false;
   bool _tripCompletedNavigated = false;
+
+  // ── Smooth marker interpolation ──────────────────────────────
+  AnimationController? _markerAnimCtrl;
+  CurvedAnimation? _markerCurvedAnim;
+  LatLng? _animFromPos;
+  LatLng? _animToPos;
+  double? _animFromBearing;
+  double? _animToBearing;
+  LatLng? _currentRenderedPos;
+  double? _currentRenderedBearing;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -111,8 +122,40 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   @override
   void initState() {
     super.initState();
+    _markerAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    _markerCurvedAnim = CurvedAnimation(
+      parent: _markerAnimCtrl!,
+      curve: Curves.easeInOutCubic,
+    )..addListener(_onMarkerAnimTick);
     _simulationSub = TripSimulationService.instance.snapshots
         .listen(_handleSimulationSnapshot);
+  }
+
+  void _onMarkerAnimTick() {
+    if (!mounted || _animFromPos == null || _animToPos == null) return;
+    final t = _markerCurvedAnim?.value ?? 1.0;
+    final lat =
+        _animFromPos!.latitude + (_animToPos!.latitude - _animFromPos!.latitude) * t;
+    final lng =
+        _animFromPos!.longitude + (_animToPos!.longitude - _animFromPos!.longitude) * t;
+    _currentRenderedPos = LatLng(lat, lng);
+    if (_animFromBearing != null && _animToBearing != null) {
+      var diff = (_animToBearing! - _animFromBearing!) % 360;
+      if (diff > 180) diff -= 360;
+      if (diff < -180) diff += 360;
+      _currentRenderedBearing = (_animFromBearing! + diff * t) % 360;
+    }
+    if (_driverMarker != null) {
+      setState(() {
+        _driverMarker = _driverMarker!.copyWith(
+          positionParam: _currentRenderedPos,
+          rotationParam: _currentRenderedBearing ?? _driverMarker!.rotation,
+        );
+      });
+    }
   }
 
   @override
@@ -120,6 +163,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     if (_socketChannel != null) {
       unawaited(SocketService.I.unsubscribePrivate(_socketChannel!));
     }
+    _markerAnimCtrl?.dispose();
     _simulationSub?.cancel();
     _pollTimer?.cancel();
     _promoController.dispose();
@@ -1661,32 +1705,80 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     final icon = await _ensureDriverMarkerIcon();
     final bearing = _computeBearing(position);
     final status = (_rideStatus ?? '').toLowerCase();
-    final marker = Marker(
-      markerId: const MarkerId('driver'),
-      position: LatLng(position.latitude, position.longitude),
-      icon: icon,
-      rotation: bearing ?? 0,
-      anchor: const Offset(0.5, 0.5),
-      infoWindow: InfoWindow(
-        title: _driver?.name != null ? 'Rider: ${_driver!.name}' : 'Rider location',
-        snippet: _statusLabel(status),
-      ),
+    final targetLatLng = LatLng(position.latitude, position.longitude);
+
+    if (_currentRenderedPos == null) {
+      // First-time placement: render immediately without animation
+      _currentRenderedPos = targetLatLng;
+      _currentRenderedBearing = bearing;
+      _animToPos = targetLatLng;
+      _animToBearing = bearing;
+
+      final marker = Marker(
+        markerId: const MarkerId('driver'),
+        position: targetLatLng,
+        icon: icon,
+        rotation: bearing ?? 0,
+        anchor: const Offset(0.5, 0.5),
+        infoWindow: InfoWindow(
+          title: _driver?.name != null ? 'Rider: ${_driver!.name}' : 'Rider location',
+          snippet: _statusLabel(status),
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _driverMarker = marker;
+      });
+
+      debugPrint('✅ Driver marker initialized successfully');
+
+      final map = _map;
+      if (map != null && !_mapExpanded) {
+        try {
+          await map.animateCamera(CameraUpdate.newLatLng(targetLatLng));
+        } catch (_) {}
+      }
+      return;
+    }
+
+    // Subsequent updates: animate smoothly along curve
+    final dist = Geolocator.distanceBetween(
+      _currentRenderedPos!.latitude,
+      _currentRenderedPos!.longitude,
+      targetLatLng.latitude,
+      targetLatLng.longitude,
     );
-    if (!mounted) return;
-    setState(() {
-      _driverMarker = marker;
-    });
 
-    debugPrint('✅ Driver marker updated successfully');
+    if (dist >= 1.0) {
+      _animFromPos = _currentRenderedPos;
+      _animToPos = targetLatLng;
+      _animFromBearing = _currentRenderedBearing ?? bearing;
+      _animToBearing = bearing;
 
-    // Animate camera to follow driver position
+      _markerAnimCtrl?.stop();
+      _markerAnimCtrl?.reset();
+      _markerAnimCtrl?.forward();
+    }
+
+    // Update marker styling and info window
+    if (_driverMarker != null) {
+      setState(() {
+        _driverMarker = _driverMarker!.copyWith(
+          iconParam: icon,
+          infoWindowParam: InfoWindow(
+            title: _driver?.name != null ? 'Rider: ${_driver!.name}' : 'Rider location',
+            snippet: _statusLabel(status),
+          ),
+        );
+      });
+    }
+
+    // Animate camera to follow driver position smoothly
     final map = _map;
     if (map != null && !_mapExpanded) {
       try {
         await map.animateCamera(
-          CameraUpdate.newLatLng(
-            LatLng(position.latitude, position.longitude),
-          ),
+          CameraUpdate.newLatLng(targetLatLng),
         );
       } catch (_) {
         // Ignore camera animation errors

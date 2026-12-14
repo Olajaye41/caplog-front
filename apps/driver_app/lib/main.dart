@@ -35,7 +35,7 @@ String? _initialLocalNotificationPayload;
 
 const _defaultNotificationChannelId = 'default_channel';
 const _rideRequestNotificationChannelId = 'ride_request_channel';
-const _rideRequestNotificationSound = 'marimba_ringtone';
+const _rideRequestNotificationSound = 'ride_request';
 const _incomingCallNotificationChannelId = 'incoming_call_channel';
 const _incomingCallNotificationSound = 'marimba_ringtone';
 
@@ -235,7 +235,7 @@ Future<void> _initMessaging() async {
   FirebaseMessaging.onMessageOpenedApp.listen(_handlePush);
   FirebaseMessaging.onMessage.listen((message) {
     final type = message.data['type']?.toString();
-    if (type != 'ride_offer' && type != 'incoming_call') {
+    if (type != 'incoming_call') {
       _showForegroundNotification(message);
     }
     _handlePush(message, userInitiated: false);
@@ -359,7 +359,7 @@ Future<void> _acceptRiderIncomingCall(
         subtitle: incomingCall.subtitle,
         rideId: incomingCall.rideId,
         callId: incomingCall.callId,
-        initialStatus: CallLifecycleStatus.ringing,
+        initialStatus: CallLifecycleStatus.connecting,
         onCallEnded: (status) => _sendCallEnd(navContext, incomingCall, status),
       ),
     ),
@@ -448,8 +448,8 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final ctx = _riderNavigatorKey.currentContext;
 
   if (data['type'] == 'incoming_call') {
-    RingtoneService.start();
     if (ctx != null) {
+      RingtoneService.start();
       final notifier = ctx.read<IncomingCallNotifier>();
       notifier.handlePush(data);
     }
@@ -470,7 +470,9 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
       data['type'] == 'ride_cancelled' ||
       data['type'] == 'ride_accepted') {
     if (data['type'] == 'ride_offer') {
-      RingtoneService.start();
+      if (ctx != null) {
+        RingtoneService.start();
+      }
     } else {
       RingtoneService.stop();
     }
@@ -555,7 +557,7 @@ NotificationDetails _notificationDetailsFor(RemoteMessage message) {
       sound: isIncomingCall
           ? 'marimba_ringtone.mp3'
           : isRideOffer
-              ? 'marimba_ringtone.mp3'
+              ? 'ride_request.wav'
               : null,
     ),
   );

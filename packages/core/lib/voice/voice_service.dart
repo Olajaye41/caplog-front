@@ -121,4 +121,9 @@ class VoiceService {
   }
 
   bool get hasActiveCall => _currentChannel != null;
+
+  @visibleForTesting
+  void emitEventForTesting(CallEvent event) {
+    _events.add(event);
+  }
 }

@@ -607,15 +607,25 @@ class _NavState extends State<RiderNavigationScreen>
     _latestPos = pos;
     if (bearing != 0) _heading = bearing;
 
+    // ── Road snapping (Map-matching to active route) ──
+    final rawLatLng = LatLng(pos.latitude, pos.longitude);
+    final (snappedLatLng, roadBearing) = _snapToRoute(rawLatLng);
+    if (roadBearing != null && _isMoving) {
+      final angleDiff = ((roadBearing - _heading + 180) % 360 - 180).abs();
+      if (angleDiff < 55) {
+        _heading = roadBearing;
+      }
+    }
+
     // ── 1. Update rider marker (non-blocking — fire and forget) ──
-    _updateRiderMarkerAsync(LatLng(pos.latitude, pos.longitude));
+    _updateRiderMarkerAsync(snappedLatLng);
 
     // ── 2. Smooth camera follow (Bolt style: heading-up, tilted) ──
     if (_mapCtrl != null && !_isManualMode) {
       unawaited(_mapCtrl!.animateCamera(
         CameraUpdate.newCameraPosition(
           CameraPosition(
-            target: LatLng(pos.latitude, pos.longitude),
+            target: snappedLatLng,
             zoom: _zoom,
             tilt: _kNavTilt,
             bearing: _heading,
@@ -625,7 +635,7 @@ class _NavState extends State<RiderNavigationScreen>
     }
 
     // ── 3. Trim polyline, get road distance + off-route distance ──
-    final trimResult = _trimPolyline(LatLng(pos.latitude, pos.longitude));
+    final trimResult = _trimPolyline(snappedLatLng);
     final drivingDistance = trimResult?.$1;
     // _minDistFromRoute is updated inside _trimPolyline for _needsReroute to use.
 
@@ -759,6 +769,61 @@ class _NavState extends State<RiderNavigationScreen>
       flat: true,
     );
     setState(() => _riderMarker = m);
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // Road snapping (Map-matching to active route)
+  // Snaps GPS coordinate to the nearest polyline segment if <= 35m.
+  // ─────────────────────────────────────────────────────────────
+  (LatLng, double?) _snapToRoute(LatLng rawPos, {double thresholdMeters = 35.0}) {
+    if (_fullRouteCoords.length < 2) return (rawPos, null);
+
+    double minDistance = double.infinity;
+    LatLng closestPoint = rawPos;
+    double? roadBearing;
+
+    final latRad = rawPos.latitude * math.pi / 180.0;
+    final cosLat = math.cos(latRad);
+
+    for (var i = 0; i < _fullRouteCoords.length - 1; i++) {
+      final a = _fullRouteCoords[i];
+      final b = _fullRouteCoords[i + 1];
+
+      final dx = (b.longitude - a.longitude) * cosLat;
+      final dy = b.latitude - a.latitude;
+      final segLenSq = dx * dx + dy * dy;
+
+      LatLng proj;
+      if (segLenSq == 0) {
+        proj = a;
+      } else {
+        final px = (rawPos.longitude - a.longitude) * cosLat;
+        final py = rawPos.latitude - a.latitude;
+        final t = ((px * dx + py * dy) / segLenSq).clamp(0.0, 1.0);
+        proj = LatLng(
+          a.latitude + t * (b.latitude - a.latitude),
+          a.longitude + t * (b.longitude - a.longitude),
+        );
+      }
+
+      final d = geolocator.Geolocator.distanceBetween(
+        rawPos.latitude,
+        rawPos.longitude,
+        proj.latitude,
+        proj.longitude,
+      );
+
+      if (d < minDistance) {
+        minDistance = d;
+        closestPoint = proj;
+        roadBearing = _calculateBearing(a.latitude, a.longitude, b.latitude, b.longitude);
+      }
+    }
+
+    if (minDistance <= thresholdMeters) {
+      return (closestPoint, roadBearing);
+    }
+    return (rawPos, null);
   }
 
   // ─────────────────────────────────────────────────────────────

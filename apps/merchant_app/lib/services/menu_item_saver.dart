@@ -101,7 +101,15 @@ class MenuItemSaver {
         '/merchant/menu/$itemId/option-groups',
         {'groups': _groupsPayload(options.groups)},
       );
-      optionIdMap.addAll(_savedOptionIds(options.groups, response['item']['option_groups'] as List));
+      final List? savedGroups = (response is Map)
+          ? (response['item']?['option_groups'] as List? ??
+              response['option_groups'] as List? ??
+              response['data']?['option_groups'] as List? ??
+              (response['data'] is List ? response['data'] as List : null))
+          : null;
+      if (savedGroups != null) {
+        optionIdMap.addAll(_savedOptionIds(options.groups, savedGroups));
+      }
     }
 
     if (syncVariants) {

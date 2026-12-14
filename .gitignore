@@ -14,6 +14,9 @@ Thumbs.db
 web/env.js
 **/web/env.js
 *.pem
+*.p8
+*.p12
+*.mobileprovision
 *.key
 *.keystore
 *.jks
@@ -27,6 +30,10 @@ google-services*.json
 .packages
 build/
 **/build/
+*.ipa
+*.xcarchive/
+*.apk
+*.aab
 
 # Android / iOS generated files
 android/.gradle/
@@ -60,3 +67,11 @@ test.txt
 askpass.exe
 askpass.cs
 *.bak
+*.tar.gz
+*.7z
+*.rar
+/.remote_backend_copy/
+/test_artifacts/
+deploy*.sh
+deploy*.ps1
+deploy*.bat

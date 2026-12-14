@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -75,8 +76,13 @@ class _DraftItemRow {
 
 class BulkAddMenuItemsScreen extends StatefulWidget {
   final ApiClient? apiClient;
+  final MenuSheetResult? initialSheetResult;
 
-  const BulkAddMenuItemsScreen({super.key, this.apiClient});
+  const BulkAddMenuItemsScreen({
+    super.key,
+    this.apiClient,
+    this.initialSheetResult,
+  });
 
   @override
   State<BulkAddMenuItemsScreen> createState() => _BulkAddMenuItemsScreenState();
@@ -99,8 +105,29 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
   @override
   void initState() {
     super.initState();
-    _addRow();
-    _addRow();
+    if (widget.initialSheetResult != null &&
+        widget.initialSheetResult!.rows.isNotEmpty) {
+      for (final sheetRow in widget.initialSheetResult!.rows) {
+        _addRow(
+          name: sheetRow.name,
+          price: sheetRow.price,
+          category: sheetRow.category.isNotEmpty ? sheetRow.category : null,
+          description: sheetRow.description,
+          requiresPrep: sheetRow.prepMinutes > 0,
+          prepMinutes: sheetRow.prepMinutes > 0
+              ? sheetRow.prepMinutes.toString()
+              : null,
+          requiresAcceptance: sheetRow.requiresAcceptance,
+          trackStock: sheetRow.trackStock,
+          stockQuantity: sheetRow.stockQuantity,
+          groups: sheetRow.groups,
+          variants: sheetRow.variants,
+        );
+      }
+    } else {
+      _addRow();
+      _addRow();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _applySchemaDefault());
   }
 
@@ -224,8 +251,24 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     );
     if (!mounted || picked == null || picked.files.isEmpty) return;
     final file = picked.files.first;
-    final bytes = file.bytes;
-    if (bytes == null) return;
+    Uint8List? bytes = file.bytes;
+    if (bytes == null && file.path != null) {
+      try {
+        bytes = File(file.path!).readAsBytesSync();
+      } catch (e) {
+        debugPrint('Failed to read file from path: $e');
+      }
+    }
+    if (bytes == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not read the selected file. Please ensure storage permissions are enabled.'),
+          backgroundColor: AppTheme.error,
+        ),
+      );
+      return;
+    }
 
     final result = parseMenuSheet(bytes, file.name);
     if (result.error != null) {
@@ -308,7 +351,9 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
           int.tryParse(r.stockCtrl.text.trim()) == null) {
         err = 'Enter the stock quantity';
       }
-      if (err == null && r.variantsHaveErrors) {
+      if (err == null &&
+          r.groups.any((g) => g.isVariantAxis) &&
+          r.variantsHaveErrors) {
         err = 'Fix the variant stock and price errors';
       }
 
@@ -384,13 +429,6 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
         _uploadStatus = 'Adding item ${i + 1} of ${_rows.length}: "$name"...';
       });
 
-      if (sectionNeedsExtras) {
-        row.error = 'This category needs a photo or extra details — add via "Single Item".';
-        failedIndices.add(i);
-        setState(() => _uploadProgress = (i + 1) / _rows.length);
-        continue;
-      }
-
       try {
         final itemPrepMins = row.requiresPrep
             ? (int.tryParse(row.prepMinsCtrl.text.trim()) ?? 15)
@@ -399,7 +437,7 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
           'name': name,
           'price': price.toString(),
           'category': category,
-          'is_available': '1',
+          'is_available': sectionNeedsExtras ? '0' : '1',
           'requires_prep': row.requiresPrep ? '1' : '0',
           'prep_time_minutes': itemPrepMins.toString(),
         };
@@ -452,10 +490,14 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
     if (failedIndices.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('All items added! Tap an item to add sizes, colours or stock.'),
+        SnackBar(
+          content: Text(
+            sectionNeedsExtras
+                ? 'All $successCount items saved as drafts! Add photos in Menu Manager > Needs Attention to publish.'
+                : 'All items added! Tap an item to add sizes, colours or stock.',
+          ),
           backgroundColor: AppTheme.success,
-          duration: Duration(seconds: 4),
+          duration: const Duration(seconds: 4),
         ),
       );
       Navigator.pop(context, true);
@@ -837,6 +879,34 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
                     ),
                   ],
                 ),
+                if (_sectionNeedsExtras(schema)) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(AppTheme.rMd),
+                      border: Border.all(color: AppTheme.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.info_outline_rounded, size: 18, color: AppTheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This shop section requires photos. Items will be saved as drafts so you can attach photos in Menu Manager before publishing.',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: AppTheme.text,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
 
                 // Item Rows
@@ -1018,9 +1088,15 @@ class _BulkAddMenuItemsScreenState extends State<BulkAddMenuItemsScreen> {
           OptionGroupsEditor(
             initialGroups: row.groups,
             schema: schema,
+            prefillTemplates: false,
             initialPendingImages: row.pendingImages,
             variants: row.variants,
-            onGroupsChanged: (g) => setState(() => row.groups = g),
+            onGroupsChanged: (g) => setState(() {
+              row.groups = g;
+              if (!g.any((grp) => grp.isVariantAxis)) {
+                row.variantsHaveErrors = false;
+              }
+            }),
             onPendingImagesChanged: (m) => row.pendingImages = m,
           ),
         ],

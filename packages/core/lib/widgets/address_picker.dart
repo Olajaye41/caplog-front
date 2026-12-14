@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:geolocator/geolocator.dart';
@@ -124,6 +125,7 @@ class _AddressPickerState extends State<AddressPicker> {
   }
 
   Future<void> _onSuggestionTap(PlaceSuggestion suggestion) async {
+    unawaited(HapticFeedback.lightImpact());
     _focusNode.unfocus();
     setState(() {
       _currentPos = LatLng(suggestion.latitude, suggestion.longitude);
@@ -137,6 +139,7 @@ class _AddressPickerState extends State<AddressPicker> {
   Future<void> _onCameraIdle() async {
     if (_currentPos == null || !mounted) return;
     setState(() => _isMapIdle = true);
+    unawaited(HapticFeedback.selectionClick());
     try {
       final suggestion = await _placesService.reverseGeocode(
         _currentPos!.longitude,

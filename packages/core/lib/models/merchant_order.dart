@@ -67,6 +67,7 @@ class MerchantOrder {
   /// 'not_required' | 'pending' | 'accepted' | 'declined'
   final String acceptanceStatus;
   final DateTime? acceptedAt;
+  final String? verificationCode;
 
   MerchantOrder({
     required this.id,
@@ -102,9 +103,25 @@ class MerchantOrder {
     this.acceptanceRequired = false,
     this.acceptanceStatus = 'not_required',
     this.acceptedAt,
+    this.verificationCode,
   });
 
   bool get isPaid => paymentStatus == 'paid';
+
+  /// Effective delivery verification code (from order, attached ride or delivery payload).
+  String? get activeVerificationCode {
+    if (verificationCode != null && verificationCode!.trim().isNotEmpty) {
+      return verificationCode!.trim();
+    }
+    final fromRide = ride?['verification_code'] ??
+        ride?['delivery_code'] ??
+        ride?['delivery_pin'] ??
+        ride?['otp'];
+    if (fromRide != null && fromRide.toString().trim().isNotEmpty) {
+      return fromRide.toString().trim();
+    }
+    return null;
+  }
 
   /// True when the merchant has explicitly accepted this order (pre-payment acceptance flow).
   bool get isAccepted => acceptanceStatus == 'accepted' || !acceptanceRequired;
@@ -217,6 +234,27 @@ class MerchantOrder {
       acceptedAt: j['accepted_at'] != null
           ? DateTime.tryParse(j['accepted_at'].toString())
           : null,
+      verificationCode: (j['verification_code'] ??
+              j['delivery_code'] ??
+              j['delivery_pin'] ??
+              j['otp'] ??
+              (j['ride'] is Map
+                  ? (j['ride']['verification_code'] ??
+                      j['ride']['delivery_code'] ??
+                      j['ride']['delivery_pin'] ??
+                      j['ride']['otp'])
+                  : null) ??
+              (j['delivery'] is Map
+                  ? (j['delivery']['verification_code'] ??
+                      j['delivery']['delivery_code'] ??
+                      j['delivery']['delivery_pin'] ??
+                      j['delivery']['otp'])
+                  : null) ??
+              (j['metadata'] is Map
+                  ? (j['metadata']['verification_code'] ??
+                      j['metadata']['delivery_code'])
+                  : null))
+          ?.toString(),
     );
   }
 }

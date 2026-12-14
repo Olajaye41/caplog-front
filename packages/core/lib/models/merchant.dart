@@ -70,11 +70,15 @@ class Merchant {
         : int.tryParse(j['review_count']?.toString() ?? ''),
     categoryId: j['business_category_id'] is int
         ? j['business_category_id']
-        : int.tryParse(j['business_category_id']?.toString() ?? ''),
+        : int.tryParse(j['business_category_id']?.toString() ??
+            j['category_id']?.toString() ??
+            (j['category'] is Map ? j['category']['id']?.toString() ?? '' : '')),
     categoryIds: () {
       final primary = j['business_category_id'] is int
           ? j['business_category_id'] as int
-          : int.tryParse(j['business_category_id']?.toString() ?? '');
+          : int.tryParse(j['business_category_id']?.toString() ??
+              j['category_id']?.toString() ??
+              (j['category'] is Map ? j['category']['id']?.toString() ?? '' : ''));
       final rawCats = j['categories'];
       if (rawCats is List) {
         final ids = rawCats

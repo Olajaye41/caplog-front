@@ -35,7 +35,15 @@ class ItemSchemaProvider extends ChangeNotifier {
 
   ItemSchema? schemaForCategory(int? categoryId) {
     if (categoryId == null) return _schema;
-    return _schemaByCategory[categoryId] ?? _schema;
+    if (_schemaByCategory.containsKey(categoryId)) {
+      return _schemaByCategory[categoryId];
+    }
+    for (final c in _categories) {
+      if (c.id == categoryId && c.schema != null) {
+        return c.schema;
+      }
+    }
+    return _schema;
   }
 
   Future<void> fetchSchema(String token, {bool forceRefresh = false}) async {
@@ -99,6 +107,11 @@ class ItemSchemaProvider extends ChangeNotifier {
 
   void setCategoriesForTesting(List<ItemSchemaCategory> categories) {
     _categories = categories;
+    for (final c in categories) {
+      if (c.schema != null) {
+        _schemaByCategory[c.id] = c.schema!;
+      }
+    }
     notifyListeners();
   }
 }

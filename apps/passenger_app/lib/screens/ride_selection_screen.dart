@@ -19,13 +19,15 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api_config.dart';
+import '../utils/rider_assignment_timing.dart';
 import 'package:core/ui_primitives.dart';
 
 const _adminOrderPhoneDisplay = '0704 255 4059';
 const _adminOrderPhoneDial = '07042554059';
 
 class RideSelectionScreen extends StatefulWidget {
-  const RideSelectionScreen({super.key});
+  final ApiClient? apiClient;
+  const RideSelectionScreen({super.key, this.apiClient});
 
   @override
   State<RideSelectionScreen> createState() => _RideSelectionScreenState();
@@ -33,6 +35,9 @@ class RideSelectionScreen extends StatefulWidget {
 
 class _RideSelectionScreenState extends State<RideSelectionScreen>
     with SingleTickerProviderStateMixin {
+  ApiClient _apiClient(String? token) =>
+      widget.apiClient ?? ApiClient(baseUrl: apiBase, authToken: token);
+
   RideSelectionData? _data;
   RideOption? _selected;
   Map<String, dynamic>? _ride;
@@ -44,6 +49,13 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
   String? _requestError;
   bool _navigatedToTracking = false;
   bool _cancellingRide = false;
+
+  // Unassigned rider timing state
+  DateTime? _rideRequestedAt;
+  DateTime? _lastResentAt;
+  int _unassignedSeconds = 0;
+  Timer? _unassignedTicker;
+  bool _resendingRide = false;
 
   // Merchant order flow state
   Map<String, dynamic>? _merchantOrderData;
@@ -106,7 +118,41 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       _navigateToLiveTracking();
     }
     _startRideWatcher();
+    if (_ride != null && !_driverAccepted) {
+      _startUnassignedTicker();
+    }
     _resolveCoordinateAddresses();
+  }
+
+  void _startUnassignedTicker() {
+    _unassignedTicker?.cancel();
+    final createdAtStr = _ride?['created_at']?.toString();
+    final createdAt =
+        createdAtStr != null ? DateTime.tryParse(createdAtStr) : null;
+    _rideRequestedAt ??= createdAt ?? DateTime.now();
+
+    _updateUnassignedElapsed();
+    _unassignedTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (_ride == null || _driverAccepted) {
+        _unassignedTicker?.cancel();
+        return;
+      }
+      _updateUnassignedElapsed();
+    });
+  }
+
+  void _updateUnassignedElapsed() {
+    final elapsed = RiderAssignmentTiming.calculateElapsedSeconds(
+      startedAt: _rideRequestedAt,
+      lastResentAt: _lastResentAt,
+      localElapsedSeconds: _unassignedSeconds,
+    );
+    if (_unassignedSeconds != elapsed) {
+      setState(() {
+        _unassignedSeconds = elapsed;
+      });
+    }
   }
 
   bool _looksLikeCoordinates(String text) {
@@ -212,6 +258,10 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
 
     if (status == 'cancelled' || status == 'canceled') {
       _ridePoller?.stop();
+      _unassignedTicker?.cancel();
+      _rideRequestedAt = null;
+      _lastResentAt = null;
+      _unassignedSeconds = 0;
       if (!mounted) return;
       setState(() {
         _ride = null;
@@ -231,6 +281,10 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
 
     if (status == 'completed') {
       _ridePoller?.stop();
+      _unassignedTicker?.cancel();
+      _rideRequestedAt = null;
+      _lastResentAt = null;
+      _unassignedSeconds = 0;
       if (!mounted) return;
       setState(() {
         _ride = ride;
@@ -257,7 +311,10 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       _driverAccepted = accepted;
     });
     if (accepted) {
+      _unassignedTicker?.cancel();
       _navigateToLiveTracking();
+    } else {
+      _startUnassignedTicker();
     }
     if (_map != null) {
       unawaited(_drawRoute());
@@ -396,6 +453,8 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
         _startRideWatcher();
         if (_driverAccepted) {
           _navigateToLiveTracking();
+        } else {
+          _startUnassignedTicker();
         }
       } else {
         setState(() {
@@ -524,7 +583,11 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       _prepCountdownTimer?.cancel();
       _merchantOrderPoller?.stop();
       _startRideWatcher();
-      if (_driverAccepted) _navigateToLiveTracking();
+      if (_driverAccepted) {
+        _navigateToLiveTracking();
+      } else {
+        _startUnassignedTicker();
+      }
       return;
     }
     // Start countdown once we know prep time
@@ -619,6 +682,19 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
 
   Future<void> _cancelRideRequest() async {
     if (_cancellingRide) return;
+    if (!_driverAccepted &&
+        !RiderAssignmentTiming.canCancel(_unassignedSeconds)) {
+      final rem =
+          RiderAssignmentTiming.remainingUntilCancel(_unassignedSeconds);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Cancellation is available after 5 minutes of waiting (${RiderAssignmentTiming.formatDuration(rem)} remaining).',
+          ),
+        ),
+      );
+      return;
+    }
     bool lateFeeApplies = false;
     final acceptedAtStr = _ride?['accepted_at']?.toString();
     if (acceptedAtStr != null && acceptedAtStr.isNotEmpty) {
@@ -671,11 +747,15 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
       if (token == null) {
         throw Exception('Please log in to cancel this request.');
       }
-      final api = ApiClient(baseUrl: apiBase, authToken: token);
+      final api = _apiClient(token);
       await api.post('/rides/$rideId/cancel', {
         'ride_id': rideId,
       });
       _ridePoller?.stop();
+      _unassignedTicker?.cancel();
+      _rideRequestedAt = null;
+      _lastResentAt = null;
+      _unassignedSeconds = 0;
       if (!mounted) return;
       setState(() {
         _ride = null;
@@ -707,6 +787,68 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
     } finally {
       if (mounted) {
         setState(() => _cancellingRide = false);
+      }
+    }
+  }
+
+  Future<void> _resendRideRequest() async {
+    if (_resendingRide) return;
+    final rideId = _rideId;
+    if (rideId == null) return;
+
+    setState(() {
+      _resendingRide = true;
+      _requestError = null;
+    });
+
+    try {
+      final token = context.read<AuthStore>().token;
+      if (token == null) {
+        throw Exception('Please log in to resend request.');
+      }
+      final api = _apiClient(token);
+      try {
+        final res = await api.post('/rides/$rideId/retry-match', {
+          'ride_id': rideId,
+        });
+        final resMap = _mapFrom(res);
+        if (resMap != null && resMap['ride'] != null) {
+          _handleRideUpdate(
+            _mapFrom(resMap['ride'])!,
+            matching: _mapFrom(resMap['matching']),
+          );
+        }
+      } catch (_) {
+        final res = await api.get('/rides/$rideId');
+        final resMap = _mapFrom(res);
+        if (resMap != null && resMap['ride'] != null) {
+          _handleRideUpdate(_mapFrom(resMap['ride'])!);
+        }
+      }
+
+      _lastResentAt = DateTime.now();
+      _unassignedSeconds = 0;
+      _startUnassignedTicker();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ride request resent. Searching for nearby riders...'),
+          ),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _requestError = userMessage(
+            err,
+            fallback: 'Unable to resend ride request. Please try again.',
+          );
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _resendingRide = false);
       }
     }
   }
@@ -973,6 +1115,7 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
   @override
   void dispose() {
     _animationController.dispose();
+    _unassignedTicker?.cancel();
     _ridePoller?.stop();
     _merchantOrderPoller?.stop();
     _prepCountdownTimer?.cancel();
@@ -1060,6 +1203,10 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
                                 ? 'Cancelling...'
                                 : 'Cancel order'),
                           ),
+                        if (_rideRequestSent && !_driverAccepted) ...[
+                          const SizedBox(height: 8),
+                          _buildUnassignedRiderActions(),
+                        ],
                       ],
 
                       // ── Normal ride status banner ────────────────────────────
@@ -1072,13 +1219,8 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
                         ),
                       if (waitingOnDriver && !isMerchantFlow) ...[
                         const SizedBox(height: 8),
-                        _buildCancelRequestButton(),
+                        _buildUnassignedRiderActions(),
                       ],
-                      if (_ride != null && _rideRequestSent && !_driverAccepted)
-                        _WaitingBanner(
-                          waiting: true,
-                          message: _statusSubtitleForRide(),
-                        ),
 
                       const SizedBox(height: 12),
 
@@ -1167,24 +1309,103 @@ class _RideSelectionScreenState extends State<RideSelectionScreen>
   }
 
   Widget _buildCancelRequestButton() {
-    return OutlinedButton.icon(
-      onPressed: _cancellingRide ? null : _cancelRideRequest,
-      icon: _cancellingRide
-          ? const SizedBox(
-              height: 18,
-              width: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.close, color: AppTheme.error),
-      label: Text(_cancellingRide ? 'Cancelling...' : 'Cancel request'),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: AppTheme.error,
-        side: const BorderSide(color: AppTheme.error),
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.rMd),
-        ),
-      ),
+    return _buildUnassignedRiderActions();
+  }
+
+  Widget _buildUnassignedRiderActions() {
+    final canResend = RiderAssignmentTiming.canResend(_unassignedSeconds);
+    final canCancel = RiderAssignmentTiming.canCancel(_unassignedSeconds);
+    final resendRemaining =
+        RiderAssignmentTiming.remainingUntilResend(_unassignedSeconds);
+    final cancelRemaining =
+        RiderAssignmentTiming.remainingUntilCancel(_unassignedSeconds);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (canResend) ...[
+          ElevatedButton.icon(
+            key: const Key('resend_ride_request_button'),
+            onPressed: _resendingRide ? null : _resendRideRequest,
+            icon: _resendingRide
+                ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.refresh_rounded),
+            label: Text(_resendingRide
+                ? 'Resending request...'
+                : 'Resend ride request'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primary,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.rMd),
+              ),
+            ),
+          ),
+        ] else ...[
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+            decoration: BoxDecoration(
+              color: AppTheme.surfaceSubtle,
+              borderRadius: BorderRadius.circular(AppTheme.rMd),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Resend request available in ${RiderAssignmentTiming.formatDuration(resendRemaining)}',
+                  style: const TextStyle(fontSize: 13, color: AppTheme.muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        if (canCancel) ...[
+          OutlinedButton.icon(
+            key: const Key('cancel_ride_request_button'),
+            onPressed: _cancellingRide ? null : _cancelRideRequest,
+            icon: _cancellingRide
+                ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.close, color: AppTheme.error),
+            label: Text(_cancellingRide ? 'Cancelling...' : 'Cancel request'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.error,
+              side: const BorderSide(color: AppTheme.error),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.rMd),
+              ),
+            ),
+          ),
+        ] else ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              'Cancel request button available in ${RiderAssignmentTiming.formatDuration(cancelRemaining)}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+            ),
+          ),
+        ],
+      ],
     );
   }
 

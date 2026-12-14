@@ -18,6 +18,7 @@
 		B463DE982AD90E70BAD30DEF /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 582A5C52C732F3D13B896E56 /* Pods_Runner.framework */; };
 		D2A100000000000000000002 /* incoming_call.wav in Resources */ = {isa = PBXBuildFile; fileRef = D2A100000000000000000001 /* incoming_call.wav */; };
 		D2A100000000000000000004 /* ride_request.wav in Resources */ = {isa = PBXBuildFile; fileRef = D2A100000000000000000003 /* ride_request.wav */; };
+		D2A100000000000000000006 /* marimba_ringtone.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = D2A100000000000000000005 /* marimba_ringtone.mp3 */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -67,6 +68,7 @@
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D2A100000000000000000001 /* incoming_call.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = incoming_call.wav; sourceTree = "<group>"; };
 		D2A100000000000000000003 /* ride_request.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = ride_request.wav; sourceTree = "<group>"; };
+		D2A100000000000000000005 /* marimba_ringtone.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = marimba_ringtone.mp3; sourceTree = "<group>"; };
 		F12345671E8E86230040F4C2 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -136,6 +138,7 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				D2A100000000000000000001 /* incoming_call.wav */,
 				D2A100000000000000000003 /* ride_request.wav */,
+				D2A100000000000000000005 /* marimba_ringtone.mp3 */,
 				F12345671E8E86230040F4C2 /* Runner.entitlements */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -260,6 +263,7 @@
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				D2A100000000000000000002 /* incoming_call.wav in Resources */,
 				D2A100000000000000000004 /* ride_request.wav in Resources */,
+				D2A100000000000000000006 /* marimba_ringtone.mp3 in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -448,7 +452,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = iphoneos;
@@ -461,6 +465,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = D2A200000000000000000001 /* Profile.xcconfig */;
 			buildSettings = {
+				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
@@ -575,7 +580,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -626,7 +631,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.5;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = iphoneos;
@@ -641,6 +646,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
+				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
@@ -664,6 +670,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
+				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;

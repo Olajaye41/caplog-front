@@ -1,0 +1,88 @@
+workflows:
+  passenger-ios:
+    name: Caplog Passenger iOS App Store Release
+    working_directory: apps/passenger_app
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations: &apple_integration
+      app_store_connect: Caplog
+    environment:
+      flutter: 3.41.8
+      xcode: latest
+      groups:
+        - caplog_passenger
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.passenger.caplog
+
+    scripts: &ios_scripts
+      # Each group supplies its own base64-encoded Flutter .env as APP_ENV_BASE64.
+      - name: Restore app configuration
+        script: |
+          set -eu
+          set +x
+          printf '%s' "${APP_ENV_BASE64:?Missing APP_ENV_BASE64 in the app variable group}" | base64 -D > .env
+          test -s .env
+      - name: Install Flutter dependencies
+        script: flutter pub get --enforce-lockfile
+      - name: Set up iOS code signing
+        script: xcode-project use-profiles
+      - name: Build and verify the signed IPA
+        script: |
+          set -eu
+          flutter build ipa --release --no-pub \
+            --export-options-plist="$HOME/export_options.plist"
+
+          set -- build/ios/ipa/*.ipa
+          if [ ! -s "$1" ]; then
+            echo "IPA export produced no package. Check the export log." >&2
+            exit 1
+          fi
+    artifacts:
+      - apps/passenger_app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing: &upload_only
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
+
+  driver-ios:
+    name: Caplog Driver iOS App Store Release
+    working_directory: apps/driver_app
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations: *apple_integration
+    environment:
+      flutter: 3.41.8
+      xcode: latest
+      groups:
+        - caplog_driver
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.driver.caplog
+    scripts: *ios_scripts
+    artifacts:
+      - apps/driver_app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing: *upload_only
+
+  merchant-ios:
+    name: Caplog Merchant iOS App Store Release
+    working_directory: apps/merchant_app
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations: *apple_integration
+    environment:
+      flutter: 3.41.8
+      xcode: latest
+      groups:
+        - caplog_merchant
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.merchant.caplog
+    scripts: *ios_scripts
+    artifacts:
+      - apps/merchant_app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing: *upload_only

@@ -78,7 +78,6 @@
 		<array>
 			<string>location</string>
 			<string>remote-notification</string>
-			<string>voip</string>
 			<string>audio</string>
 		</array>
 		<key>UIStatusBarHidden</key>

@@ -312,8 +312,8 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   }
 
   bool _isMerchantInCategory(Merchant merchant, String categoryName, {int? categoryId}) {
-    // ID-based match is exact and preferred.
-    if (categoryId != null) {
+    // ID-based match is exact and preferred when merchant category IDs are available.
+    if (categoryId != null && merchant.categoryIds.isNotEmpty) {
       return merchant.categoryIds.contains(categoryId);
     }
 

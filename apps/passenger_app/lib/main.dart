@@ -338,7 +338,7 @@ Future<void> _acceptIncomingCall(
         subtitle: incomingCall.subtitle,
         rideId: incomingCall.rideId,
         callId: incomingCall.callId,
-        initialStatus: CallLifecycleStatus.ringing,
+        initialStatus: CallLifecycleStatus.connecting,
         onCallEnded: (status) => _sendCallEnd(navContext, incomingCall, status),
       ),
     ),
@@ -383,8 +383,8 @@ void _handlePush(RemoteMessage message, {bool userInitiated = true}) {
   final ctx = _passengerNavigatorKey.currentContext;
 
   if (type == 'incoming_call') {
-    RingtoneService.start();
     if (ctx != null) {
+      RingtoneService.start();
       final notifier = ctx.read<IncomingCallNotifier>();
       notifier.handlePush(data);
     }

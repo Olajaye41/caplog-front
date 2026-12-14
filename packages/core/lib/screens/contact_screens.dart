@@ -13,7 +13,7 @@ import 'package:core/ui_primitives.dart';
 
 import '../utils/safe_map.dart';
 
-enum CallLifecycleStatus { calling, ringing, connected, declined }
+enum CallLifecycleStatus { calling, ringing, connecting, connected, declined }
 
 class CallScreen extends StatefulWidget {
   const CallScreen({
@@ -202,6 +202,8 @@ class _CallScreenState extends State<CallScreen> {
         return 'Calling...';
       case CallLifecycleStatus.ringing:
         return 'Ringing...';
+      case CallLifecycleStatus.connecting:
+        return 'Connecting...';
       case CallLifecycleStatus.connected:
         return widget.statusLabel;
       case CallLifecycleStatus.declined:
@@ -217,6 +219,7 @@ class _CallScreenState extends State<CallScreen> {
         return const Color(0xFF4DE472);
       case CallLifecycleStatus.calling:
       case CallLifecycleStatus.ringing:
+      case CallLifecycleStatus.connecting:
         return Colors.amber.shade400;
     }
   }
@@ -451,8 +454,13 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   void _handleTerminationIfNeeded() {
-    final termination =
-        context.watch<IncomingCallNotifier>().terminationEvent;
+    IncomingCallNotifier? notifier;
+    try {
+      notifier = Provider.of<IncomingCallNotifier>(context);
+    } catch (_) {
+      return;
+    }
+    final termination = notifier.terminationEvent;
     if (termination == null ||
         termination.version == _lastTerminationVersion) {
       return;

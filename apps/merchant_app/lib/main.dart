@@ -200,6 +200,11 @@ Future<void> _initMessaging() async {
     if (ctx != null) {
       ctx.read<IncomingOrderNotifier>().handlePush(message.data);
       ctx.read<MerchantBadgeStore>().incrementUnreadNotifications();
+      if (message.data['type'] == 'new_merchant_order') {
+        try {
+          ctx.read<OrderQueueProvider>().refresh();
+        } catch (_) {}
+      }
     }
   });
 

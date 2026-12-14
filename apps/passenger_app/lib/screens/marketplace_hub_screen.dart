@@ -207,15 +207,16 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
           final id = c is Map ? int.tryParse(c['id']?.toString() ?? '') : null;
           if (id != null) catIdMap[name.toLowerCase()] = id;
         }
-      } else {
-        final unique = loaded
-            .map((m) => m.categoryName.trim())
-            .where((name) => name.isNotEmpty && name.toLowerCase() != 'null')
-            .toSet()
-            .toList();
-        loadedCats.addAll(unique);
-        for (final m in loaded) {
-          if (m.categoryId != null) catIdMap[m.categoryName.trim().toLowerCase()] = m.categoryId!;
+      }
+      for (final m in loaded) {
+        final name = m.categoryName.trim();
+        if (name.isNotEmpty && name.toLowerCase() != 'null') {
+          if (!loadedCats.any((s) => s.toLowerCase() == name.toLowerCase())) {
+            loadedCats.add(name);
+          }
+          if (m.categoryId != null) {
+            catIdMap.putIfAbsent(name.toLowerCase(), () => m.categoryId!);
+          }
         }
       }
 
@@ -254,21 +255,21 @@ class _MarketplaceHubScreenState extends State<MarketplaceHubScreen> {
       final bool matchCat;
       if (_selectedCategory == 'All') {
         matchCat = true;
-      } else if (_selectedCategoryId != null) {
-        // ID-based: merchant's category list must include the selected ID.
-        matchCat = merchant != null && merchant.categoryIds.contains(_selectedCategoryId);
-      } else if (itemCat == sel || merchCat == sel) {
-        matchCat = true;
-      } else if (sel.contains('groc') && (itemCat.contains('groc') || merchCat.contains('groc'))) {
-        matchCat = true;
-      } else if ((sel.contains('food') || sel.contains('rest')) &&
-          (itemCat.contains('food') || itemCat.contains('meal') || merchCat.contains('food') || merchCat.contains('rest'))) {
-        matchCat = true;
-      } else if (sel.contains('pharm') &&
-          (itemCat.contains('pharm') || itemCat.contains('pain') || itemCat.contains('med') || merchCat.contains('pharm'))) {
-        matchCat = true;
       } else {
-        matchCat = itemCat.contains(sel) || merchCat.contains(sel);
+        final matchById = _selectedCategoryId != null &&
+            ((item.merchantCategoryId != null && item.merchantCategoryId == _selectedCategoryId) ||
+             (merchant != null && merchant.categoryIds.contains(_selectedCategoryId)));
+        final matchByName = itemCat == sel ||
+            merchCat == sel ||
+            (sel.contains('groc') && (itemCat.contains('groc') || merchCat.contains('groc'))) ||
+            ((sel.contains('food') || sel.contains('rest')) &&
+                (itemCat.contains('food') || itemCat.contains('meal') || merchCat.contains('food') || merchCat.contains('rest'))) ||
+            (sel.contains('pharm') &&
+                (itemCat.contains('pharm') || itemCat.contains('pain') || itemCat.contains('med') || merchCat.contains('pharm'))) ||
+            itemCat.contains(sel) ||
+            merchCat.contains(sel);
+
+        matchCat = matchById || matchByName;
       }
 
       final matchSearch = _searchQuery.isEmpty ||
