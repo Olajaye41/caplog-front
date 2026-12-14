@@ -41,10 +41,10 @@ workflows:
     artifacts:
       - apps/passenger_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-    publishing: &upload_only
+    publishing: &testflight
       app_store_connect:
         auth: integration
-        submit_to_testflight: false
+        submit_to_testflight: true
         submit_to_app_store: false
 
   driver-ios:
@@ -65,7 +65,7 @@ workflows:
     artifacts:
       - apps/driver_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-    publishing: *upload_only
+    publishing: *testflight
 
   merchant-ios:
     name: Caplog Merchant iOS App Store Release
@@ -85,4 +85,4 @@ workflows:
     artifacts:
       - apps/merchant_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-    publishing: *upload_only
+    publishing: *testflight
