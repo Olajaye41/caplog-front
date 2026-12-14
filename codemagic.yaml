@@ -39,7 +39,7 @@ workflows:
             exit 1
           fi
     artifacts:
-      - apps/passenger_app/build/ios/ipa/*.ipa
+      - $CM_BUILD_DIR/apps/passenger_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
     publishing: &testflight
       app_store_connect:
@@ -63,7 +63,7 @@ workflows:
         bundle_identifier: com.driver.caplog
     scripts: *ios_scripts
     artifacts:
-      - apps/driver_app/build/ios/ipa/*.ipa
+      - $CM_BUILD_DIR/apps/driver_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
     publishing: *testflight
 
@@ -83,6 +83,6 @@ workflows:
         bundle_identifier: com.merchant.caplog
     scripts: *ios_scripts
     artifacts:
-      - apps/merchant_app/build/ios/ipa/*.ipa
+      - $CM_BUILD_DIR/apps/merchant_app/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
     publishing: *testflight
