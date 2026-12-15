@@ -11,11 +11,19 @@ workflows:
       xcode: latest
       groups:
         - caplog_passenger
+        - shorebird
+      vars:
+        FLUTTER_VERSION: 3.41.8
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.passenger.caplog
 
     scripts: &ios_scripts
+      - name: Install Shorebird
+        script: |
+          set -eu
+          curl -fsSL https://shorebird.dev/install.sh | bash
+          echo PATH="$HOME/.shorebird/bin:$PATH" >> "$CM_ENV"
       # Each group supplies its own base64-encoded Flutter .env as APP_ENV_BASE64.
       - name: Restore app configuration
         script: |
@@ -30,7 +38,8 @@ workflows:
       - name: Build and verify the signed IPA
         script: |
           set -eu
-          flutter build ipa --release --no-pub \
+          shorebird release ios \
+            --flutter-version="$FLUTTER_VERSION" \
             --export-options-plist="$HOME/export_options.plist"
 
           set -- build/ios/ipa/*.ipa
@@ -58,6 +67,9 @@ workflows:
       xcode: latest
       groups:
         - caplog_driver
+        - shorebird
+      vars:
+        FLUTTER_VERSION: 3.41.8
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.driver.caplog
@@ -78,6 +90,9 @@ workflows:
       xcode: latest
       groups:
         - caplog_merchant
+        - shorebird
+      vars:
+        FLUTTER_VERSION: 3.41.8
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.merchant.caplog
