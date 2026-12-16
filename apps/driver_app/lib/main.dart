@@ -254,8 +254,8 @@ Future<bool> _initFirebase() async {
     if (options != null) {
       await Firebase.initializeApp(options: options);
     } else {
-      if (kIsWeb) {
-        debugPrint('Firebase web options missing; skipping Firebase init.');
+      if (kIsWeb || defaultTargetPlatform == TargetPlatform.iOS) {
+        debugPrint('Missing or invalid Firebase options. Skipping Firebase.');
         return false;
       }
       await Firebase.initializeApp();

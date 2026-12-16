@@ -1,6 +1,6 @@
 name: merchant_app
 description: "Logistics Merchant Application"
-version: 1.0.6+6
+version: 1.0.6+7
 publish_to: 'none'
 
 environment:

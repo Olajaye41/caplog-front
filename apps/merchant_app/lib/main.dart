@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
@@ -101,6 +102,10 @@ Future<bool> _initFirebase() async {
     if (options != null) {
       await Firebase.initializeApp(options: options);
     } else {
+      if (kIsWeb || defaultTargetPlatform == TargetPlatform.iOS) {
+        debugPrint('Missing or invalid Firebase options. Skipping Firebase.');
+        return false;
+      }
       await Firebase.initializeApp();
     }
     return true;

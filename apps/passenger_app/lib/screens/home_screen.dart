@@ -593,8 +593,9 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   }
 
   Future<void> _pickRecipientContact() async {
-    final allowed = await FlutterContacts.requestPermission(readonly: true);
-    if (!allowed) {
+    final status = await FlutterContacts.permissions.request(PermissionType.read);
+    if (status != PermissionStatus.granted &&
+        status != PermissionStatus.limited) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Contacts permission denied')),
@@ -602,7 +603,9 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
       return;
     }
 
-    final contacts = await FlutterContacts.getContacts(withProperties: true);
+    final contacts = await FlutterContacts.getAll(
+      properties: {ContactProperty.phone},
+    );
     final phoneContacts = contacts.where((c) => c.phones.isNotEmpty).toList();
     if (phoneContacts.isEmpty) {
       if (!mounted) return;
@@ -629,7 +632,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
               final number = contact.phones.first.number;
               return ListTile(
                 leading: const Icon(Icons.contact_phone_outlined),
-                title: Text(contact.displayName),
+                title: Text(contact.displayName ?? number),
                 subtitle: Text(number),
                 onTap: () => Navigator.pop(context, contact),
               );
@@ -639,14 +642,14 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
       },
     );
 
-    if (selected == null) return;
+    if (!mounted || selected == null) return;
     final phone =
         selected.phones.isNotEmpty ? selected.phones.first.number.trim() : '';
     if (phone.isEmpty) return;
     setState(() {
       _recipientPhoneCtrl.text = phone;
       if (_recipientNameCtrl.text.trim().isEmpty) {
-        _recipientNameCtrl.text = selected.displayName;
+        _recipientNameCtrl.text = selected.displayName ?? '';
       }
     });
   }

@@ -33,6 +33,8 @@ workflows:
           test -s .env
       - name: Install Flutter dependencies
         script: flutter pub get --enforce-lockfile
+      - name: Verify iOS Firebase configuration
+        script: flutter test --no-pub --dart-define=CHECK_IOS_FIREBASE=true test/ios_firebase_test.dart
       - name: Set up iOS code signing
         script: xcode-project use-profiles
       - name: Build and verify the signed IPA

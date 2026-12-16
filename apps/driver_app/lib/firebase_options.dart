@@ -1,9 +1,10 @@
+import 'package:core/ios_firebase_options.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class FirebaseOptionsResolver {
-  static FirebaseOptions? _resolveFromEnv({String? iosBundleId}) {
+  static FirebaseOptions? _resolveFromEnv() {
     final apiKey = dotenv.env['FIREBASE_API_KEY'];
     final appId = dotenv.env['FIREBASE_APP_ID'];
     final messagingSenderId = dotenv.env['FIREBASE_MESSAGING_SENDER_ID'];
@@ -27,7 +28,6 @@ class FirebaseOptionsResolver {
       authDomain: dotenv.env['FIREBASE_AUTH_DOMAIN'],
       storageBucket: dotenv.env['FIREBASE_STORAGE_BUCKET'],
       measurementId: dotenv.env['FIREBASE_MEASUREMENT_ID'],
-      iosBundleId: iosBundleId,
     );
   }
 
@@ -38,7 +38,7 @@ class FirebaseOptionsResolver {
       return resolveForWeb();
     }
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return _resolveFromEnv(iosBundleId: 'com.driver.caplog');
+      return iosFirebaseOptions('com.driver.caplog');
     }
     return null;
   }
